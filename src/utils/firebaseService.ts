@@ -19,7 +19,6 @@ import {
   normalizeEmail,
   isValidEmail,
   LegacyUserRecord,
-  ExistingAuthMappingSnapshot,
 } from './authLogic';
 import { 
   Club, 
@@ -740,22 +739,6 @@ export function isPermissionDeniedError(error: unknown): boolean {
   return codeStr === 'permission-denied' || msgStr.includes('missing or insufficient permissions');
 }
 
-export async function dbGetAllRawUsersForAuth(): Promise<LegacyUserRecord[]> {
-  const snap = await getDocs(collection(db, 'users'));
-  const records: LegacyUserRecord[] = [];
-  snap.forEach((docSnap) => {
-    const data = docSnap.data() as Record<string, unknown>;
-    records.push({
-      id: (typeof data.id === 'string' && data.id) || docSnap.id,
-      name: typeof data.name === 'string' ? data.name : '',
-      email: typeof data.email === 'string' ? data.email : '',
-      authUid: typeof data.authUid === 'string' ? data.authUid : undefined,
-      password: data.password,
-    });
-  });
-  return records;
-}
-
 export async function dbFindRawUserByEmail(email: string): Promise<LegacyUserRecord | null> {
   const normalized = normalizeEmail(email);
   if (!normalized) return null;
@@ -777,10 +760,7 @@ export async function dbFindRawUserByEmail(email: string): Promise<LegacyUserRec
   } catch (err) {
     console.warn('[Firestore Email-Query Hinweis]:', err);
   }
-
-  // Fallback for legacy profiles stored with mixed-case email
-  const all = await dbGetAllRawUsersForAuth();
-  return all.find((r) => normalizeEmail(r.email || '') === normalized) || null;
+  return null;
 }
 
 export async function dbFindRawUserByAuthUid(authUid: string): Promise<UserProfile | null> {
@@ -910,39 +890,27 @@ export async function dbDeleteLoginName(
   }
 }
 
-export async function dbGetAuthMappingSnapshot(): Promise<ExistingAuthMappingSnapshot> {
-  const membersByUid = new Map<string, string>();
-  const loginNamesByKey = new Map<string, string>();
-
+/**
+ * Deletes the signed-in member's own Firestore data (profile, members mapping and their
+ * name login entry). Errors on the profile itself are thrown so the caller can stop before
+ * deleting the Firebase Auth account.
+ */
+export async function dbDeleteOwnMemberData(params: {
+  profileId: string;
+  authUid: string;
+  name?: string;
+  email: string;
+}): Promise<void> {
+  const { profileId, authUid, name, email } = params;
+  await deleteDoc(doc(db, 'users', profileId));
   try {
-    const membersSnap = await getDocs(collection(db, 'members'));
-    membersSnap.forEach((d) => {
-      const data = d.data() as { profileId?: unknown };
-      if (typeof data.profileId === 'string' && data.profileId.trim()) {
-        membersByUid.set(d.id, data.profileId.trim());
-      }
-    });
+    await deleteDoc(doc(db, 'members', authUid));
   } catch (err) {
-    if (!isPermissionDeniedError(err)) {
-      console.warn('[Firestore members Snapshot Hinweis]:', err);
-    }
+    console.error('[Firestore members löschen]:', err);
   }
-
-  try {
-    const loginNamesSnap = await getDocs(collection(db, 'loginNames'));
-    loginNamesSnap.forEach((d) => {
-      const data = d.data() as { email?: unknown };
-      if (typeof data.email === 'string' && data.email.trim()) {
-        loginNamesByKey.set(d.id, normalizeEmail(data.email));
-      }
-    });
-  } catch (err) {
-    if (!isPermissionDeniedError(err)) {
-      console.warn('[Firestore loginNames Snapshot Hinweis]:', err);
-    }
+  if (name && name.trim()) {
+    await dbDeleteLoginName(name, email);
   }
-
-  return { membersByUid, loginNamesByKey };
 }
 
 /**

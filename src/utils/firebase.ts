@@ -17,10 +17,10 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 export const auth = getAuth(app);
 
-export function getMigrationAuth(): Auth {
-  const existing = getApps().find((a) => a.name === 'migration');
-  const migrationApp = existing || initializeApp(firebaseConfig, 'migration');
-  return getAuth(migrationApp);
+export function getSecondaryAdminAuth(): Auth {
+  const existing = getApps().find((a) => a.name === 'admin-create');
+  const secondaryApp = existing || initializeApp(firebaseConfig, 'admin-create');
+  return getAuth(secondaryApp);
 }
 
 export const db = (() => {

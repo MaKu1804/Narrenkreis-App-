@@ -1,23 +1,21 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { reloadOnceForNewVersion } from './utils/errorRecovery';
 import './index.css';
 
-const ACTIVE_CACHE_NAME = 'narrenkreis-bruchsal-v6';
+// Old caches are removed by the service worker itself (activate event in public/sw.js),
+// so its current cache is never deleted by a mismatching name here.
+
+// A code chunk of an older version is missing after an update: load the new version once.
+window.addEventListener('vite:preloadError', (event) => {
+  if (reloadOnceForNewVersion()) {
+    event.preventDefault();
+  }
+});
 
 // Register PWA Service Worker with aggressive cache-busting update handling
 if ('serviceWorker' in navigator) {
-  // Purge any outdated caches on app start
-  if ('caches' in window) {
-    caches.keys().then((keys) => {
-      keys.forEach((key) => {
-        if (key !== ACTIVE_CACHE_NAME) {
-          console.log('[PWA] Purging outdated cache:', key);
-          caches.delete(key);
-        }
-      });
-    }).catch(() => {});
-  }
-
   const hadController = Boolean(navigator.serviceWorker.controller);
 
   window.addEventListener('load', () => {
@@ -65,4 +63,8 @@ if ('serviceWorker' in navigator) {
   });
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary variant="page">
+    <App />
+  </ErrorBoundary>
+);

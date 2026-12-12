@@ -17,7 +17,8 @@ import {
   Trash2,
   Flag,
   Lock,
-  KeyRound
+  KeyRound,
+  UserX
 } from 'lucide-react';
 import { 
   UserProfile, 
@@ -28,8 +29,13 @@ import {
   isVereinigungNewsManager,
   getEmailsForUser 
 } from '../utils/clubLogic';
-import { MIN_NEW_PASSWORD_LENGTH, validateNewPassword } from '../utils/authLogic';
-import { changeCurrentUserPassword } from '../utils/authService';
+import {
+  ACCOUNT_DELETE_CONFIRM_WORD,
+  MIN_NEW_PASSWORD_LENGTH,
+  isAccountDeleteConfirmation,
+  validateNewPassword,
+} from '../utils/authLogic';
+import { changeCurrentUserPassword, deleteOwnAccount } from '../utils/authService';
 import { ClubLogo, MemberClubLogos } from './ClubLogo';
 import { ClubSelector } from './ClubSelector';
 import { MessengerView } from './MessengerView';
@@ -52,6 +58,7 @@ interface ProfileViewProps {
   activeSubTab?: ProfileSubTab;
   onSubTabChange?: (tab: ProfileSubTab) => void;
   initialRecipientUserId?: string | null;
+  onAccountDeleted?: () => void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -67,7 +74,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onSendEmail,
   activeSubTab = 'profile',
   onSubTabChange,
-  initialRecipientUserId
+  initialRecipientUserId,
+  onAccountDeleted
 }) => {
   // Local sub-tab state if not controlled externally
   const [internalSubTab, setInternalSubTab] = useState<ProfileSubTab>(activeSubTab);
@@ -106,6 +114,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [passwordChangeError, setPasswordChangeError] = useState<string | null>(null);
   const [passwordChangeSuccess, setPasswordChangeSuccess] = useState<string | null>(null);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
+
+  // Own account deletion (DSGVO)
+  const [showDeleteAccount, setShowDeleteAccount] = useState(false);
+  const [deletePasswordInput, setDeletePasswordInput] = useState('');
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [accountDeleted, setAccountDeleted] = useState(false);
 
   // Track the ID of the user whose profile is currently loaded in the form
   const lastLoadedUserIdRef = useRef<string>(currentUser.id);
@@ -231,6 +247,39 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       );
     } finally {
       setIsChangingPassword(false);
+    }
+  };
+
+  const handleDeleteAccountSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDeleteAccountError(null);
+
+    if (!deletePasswordInput.trim()) {
+      setDeleteAccountError('Bitte gib dein Passwort ein.');
+      return;
+    }
+    if (!isAccountDeleteConfirmation(deleteConfirmInput)) {
+      setDeleteAccountError(`Bitte gib zur Bestätigung „${ACCOUNT_DELETE_CONFIRM_WORD}“ ein.`);
+      return;
+    }
+
+    setIsDeletingAccount(true);
+    try {
+      await deleteOwnAccount({
+        profile: currentUser,
+        password: deletePasswordInput,
+        confirmation: deleteConfirmInput,
+      });
+      setDeletePasswordInput('');
+      setDeleteConfirmInput('');
+      setAccountDeleted(true);
+      setTimeout(() => onAccountDeleted?.(), 2500);
+    } catch (err) {
+      setDeleteAccountError(
+        err instanceof Error ? err.message : 'Das Konto konnte nicht gelöscht werden.'
+      );
+    } finally {
+      setIsDeletingAccount(false);
     }
   };
 
@@ -808,6 +857,127 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+
+          {/* Delete own account (DSGVO) */}
+          <div className="bg-white rounded-2xl border border-rose-200 p-6 sm:p-8 shadow-xs space-y-4">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 leading-snug flex items-center gap-2">
+                <UserX className="w-4 h-4 text-rose-700" />
+                <span>Konto löschen</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Löscht dein Profil mit Kontaktdaten, deine Namens-Anmeldung und dein Anmeldekonto. Deine Beiträge im Forum,
+                Kommentare und versendete Nachrichten bleiben mit deinem Namen erhalten. Wenn auch sie gelöscht werden sollen,
+                wende dich bitte an das Präsidium.
+              </p>
+            </div>
+
+            {accountDeleted ? (
+              <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2 font-semibold" role="status">
+                <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Dein Konto wurde gelöscht. Du wirst jetzt abgemeldet…</span>
+              </div>
+            ) : hasPraesidiumRole ? (
+              <div className="p-3.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <span>
+                  Als Mitglied des Präsidiums kannst du dein Konto nicht selbst löschen. Lass dir zuerst das Amt von einem
+                  anderen Präsidiumsmitglied entziehen.
+                </span>
+              </div>
+            ) : !showDeleteAccount ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDeleteAccount(true);
+                  setDeleteAccountError(null);
+                }}
+                className="px-4 py-2.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Mein Konto löschen…</span>
+              </button>
+            ) : (
+              <form onSubmit={handleDeleteAccountSubmit} noValidate className="space-y-4">
+                <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>
+                    Das Löschen lässt sich nicht rückgängig machen. Möchtest du später wieder dabei sein, kannst du dich neu
+                    registrieren.
+                  </span>
+                </div>
+
+                {deleteAccountError && (
+                  <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2" role="alert">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>{deleteAccountError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="delete-account-password" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Dein Passwort *
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        id="delete-account-password"
+                        type="password"
+                        autoComplete="current-password"
+                        value={deletePasswordInput}
+                        onChange={(e) => setDeletePasswordInput(e.target.value)}
+                        placeholder="Aktuelles Passwort"
+                        style={{ fontSize: '16px' }}
+                        className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="delete-account-confirm" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Zur Bestätigung „{ACCOUNT_DELETE_CONFIRM_WORD}“ eingeben *
+                    </label>
+                    <input
+                      id="delete-account-confirm"
+                      type="text"
+                      autoComplete="off"
+                      autoCapitalize="characters"
+                      value={deleteConfirmInput}
+                      onChange={(e) => setDeleteConfirmInput(e.target.value)}
+                      placeholder={ACCOUNT_DELETE_CONFIRM_WORD}
+                      style={{ fontSize: '16px' }}
+                      className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeleteAccount(false);
+                      setDeletePasswordInput('');
+                      setDeleteConfirmInput('');
+                      setDeleteAccountError(null);
+                    }}
+                    disabled={isDeletingAccount}
+                    className="px-4 py-2.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                  >
+                    Abbrechen
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isDeletingAccount}
+                    className="px-5 py-2.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>{isDeletingAccount ? 'Lösche Konto…' : 'Konto endgültig löschen'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

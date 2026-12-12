@@ -138,176 +138,6 @@ export interface LegacyUserRecord {
   password?: unknown;
 }
 
-export interface MigrationShortPasswordMember {
-  id: string;
-  name: string;
-}
-
-export interface MigrationInvalidOrDuplicateMember {
-  id: string;
-  name: string;
-  email: string;
-  reason: 'missing-email' | 'invalid-email' | 'duplicate-email';
-}
-
-export interface MigrationNoPasswordMember {
-  id: string;
-  name: string;
-  email: string;
-}
-
-export interface ExistingAuthMappingSnapshot {
-  membersByUid?: Map<string, string>;
-  loginNamesByKey?: Map<string, string>;
-}
-
-export interface MigrationMissingMappingMember {
-  id: string;
-  name: string;
-  email: string;
-  authUid: string;
-  missingMemberMapping: boolean;
-  missingLoginNameMapping: boolean;
-}
-
-export interface MigrationPreviewSummary {
-  totalMembers: number;
-  alreadyMigratedCount: number;
-  withPasswordCount: number;
-  shortPasswordCount: number;
-  shortPasswordMembers: MigrationShortPasswordMember[];
-  withoutPasswordCount: number;
-  withoutPasswordMembers: MigrationNoPasswordMember[];
-  duplicateOrInvalidEmailCount: number;
-  duplicateOrInvalidEmailMembers: MigrationInvalidOrDuplicateMember[];
-  missingMappingsCount: number;
-  missingMappingMembers: MigrationMissingMappingMember[];
-  readyToMigrateIds: string[];
-}
-
-/**
- * Analyzes Firestore user records for the Präsidium migration preview.
- * Strictly NEVER includes or returns any plaintext password values.
- */
-export function analyzeMigrationCandidates(
-  records: LegacyUserRecord[],
-  mappingSnapshot?: ExistingAuthMappingSnapshot
-): MigrationPreviewSummary {
-  const emailCounts = new Map<string, number>();
-  for (const rec of records) {
-    const emailNorm = normalizeEmail(rec.email || '');
-    if (emailNorm && isValidEmail(emailNorm)) {
-      emailCounts.set(emailNorm, (emailCounts.get(emailNorm) || 0) + 1);
-    }
-  }
-
-  let alreadyMigratedCount = 0;
-  let withPasswordCount = 0;
-  const shortPasswordMembers: MigrationShortPasswordMember[] = [];
-  const withoutPasswordMembers: MigrationNoPasswordMember[] = [];
-  const duplicateOrInvalidEmailMembers: MigrationInvalidOrDuplicateMember[] = [];
-  const missingMappingMembers: MigrationMissingMappingMember[] = [];
-  const readyToMigrateIds: string[] = [];
-
-  for (const rec of records) {
-    const displayName = (rec.name || '').trim() || rec.id;
-    const rawEmail = (rec.email || '').trim();
-    const emailNorm = normalizeEmail(rawEmail);
-    const uid = typeof rec.authUid === 'string' ? rec.authUid.trim() : '';
-    const hasAuthUid = uid.length > 0;
-    const rawPw = typeof rec.password === 'string' ? rec.password : '';
-    const hasLegacyPassword = rawPw.trim().length > 0;
-
-    if (hasAuthUid) {
-      alreadyMigratedCount += 1;
-      if (mappingSnapshot) {
-        const mappedProfileId = mappingSnapshot.membersByUid?.get(uid);
-        const missingMemberMapping = mappedProfileId !== rec.id;
-
-        const nameKey = normalizeLoginNameKey(rec.name || '');
-        const mappedLoginEmail = nameKey ? mappingSnapshot.loginNamesByKey?.get(nameKey) : undefined;
-        const missingLoginNameMapping =
-          Boolean(nameKey && isValidEmail(emailNorm)) &&
-          mappedLoginEmail !== emailNorm;
-
-        if (missingMemberMapping || missingLoginNameMapping) {
-          missingMappingMembers.push({
-            id: rec.id,
-            name: displayName,
-            email: emailNorm || rawEmail,
-            authUid: uid,
-            missingMemberMapping,
-            missingLoginNameMapping,
-          });
-        }
-      }
-      continue;
-    }
-
-    if (hasLegacyPassword) {
-      withPasswordCount += 1;
-      if (rawPw.length < MIN_NEW_PASSWORD_LENGTH) {
-        shortPasswordMembers.push({ id: rec.id, name: displayName });
-      }
-    } else {
-      withoutPasswordMembers.push({
-        id: rec.id,
-        name: displayName,
-        email: rawEmail,
-      });
-    }
-
-    if (!emailNorm) {
-      duplicateOrInvalidEmailMembers.push({
-        id: rec.id,
-        name: displayName,
-        email: rawEmail,
-        reason: 'missing-email',
-      });
-      continue;
-    }
-
-    if (!isValidEmail(emailNorm)) {
-      duplicateOrInvalidEmailMembers.push({
-        id: rec.id,
-        name: displayName,
-        email: rawEmail,
-        reason: 'invalid-email',
-      });
-      continue;
-    }
-
-    if ((emailCounts.get(emailNorm) || 0) > 1) {
-      duplicateOrInvalidEmailMembers.push({
-        id: rec.id,
-        name: displayName,
-        email: rawEmail,
-        reason: 'duplicate-email',
-      });
-      continue;
-    }
-
-    if (hasLegacyPassword) {
-      readyToMigrateIds.push(rec.id);
-    }
-  }
-
-  return {
-    totalMembers: records.length,
-    alreadyMigratedCount,
-    withPasswordCount,
-    shortPasswordCount: shortPasswordMembers.length,
-    shortPasswordMembers,
-    withoutPasswordCount: withoutPasswordMembers.length,
-    withoutPasswordMembers,
-    duplicateOrInvalidEmailCount: duplicateOrInvalidEmailMembers.length,
-    duplicateOrInvalidEmailMembers,
-    missingMappingsCount: missingMappingMembers.length,
-    missingMappingMembers,
-    readyToMigrateIds,
-  };
-}
-
 export function extractFirebaseErrorCode(error: unknown): string {
   if (!error || typeof error !== 'object') return '';
   const code = (error as { code?: unknown }).code;
@@ -351,6 +181,35 @@ export async function authenticateWithSuffixFallback<TUser>(params: {
   const fallbackUser = await signInWithPasswordFn(email, rawPassword);
   await updatePasswordFn(fallbackUser, suffixedPassword);
   return { user: fallbackUser, upgradedFromRaw: true };
+}
+
+/**
+ * Re-authenticates the signed-in user with password + AUTH_PW_SUFFIX first and, only on a
+ * credential mismatch, once more with the raw password (accounts whose password was set on
+ * Firebase's standard reset page). Used before security-sensitive actions such as account deletion.
+ */
+export async function reauthenticateWithSuffixFallback(params: {
+  rawPassword: string;
+  reauthenticateFn: (password: string) => Promise<void>;
+}): Promise<void> {
+  const { rawPassword, reauthenticateFn } = params;
+  try {
+    await reauthenticateFn(applyPasswordSuffix(rawPassword));
+    return;
+  } catch (suffixedErr) {
+    const code = extractFirebaseErrorCode(suffixedErr);
+    if (!isCredentialMismatchErrorCode(code)) {
+      throw suffixedErr;
+    }
+  }
+  await reauthenticateFn(rawPassword);
+}
+
+/** Text the member has to type to confirm deleting their own account. */
+export const ACCOUNT_DELETE_CONFIRM_WORD = 'LÖSCHEN';
+
+export function isAccountDeleteConfirmation(input: string): boolean {
+  return input.trim().toLocaleUpperCase('de-DE') === ACCOUNT_DELETE_CONFIRM_WORD;
 }
 
 export function mapFirebaseAuthError(error: unknown): string {

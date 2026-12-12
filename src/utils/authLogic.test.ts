@@ -10,8 +10,10 @@ import {
   sanitizeUsersForClient,
   svgMarkupToDataUrl,
   normalizeClubLogoSrc,
-  analyzeMigrationCandidates,
   authenticateWithSuffixFallback,
+  reauthenticateWithSuffixFallback,
+  isAccountDeleteConfirmation,
+  ACCOUNT_DELETE_CONFIRM_WORD,
   mapFirebaseAuthError,
 } from './authLogic';
 
@@ -84,98 +86,6 @@ test('svgMarkupToDataUrl and normalizeClubLogoSrc allow safe image URLs and conv
   assert.equal(normalizeClubLogoSrc('<img src=x onerror=alert(1)>'), null);
   assert.equal(normalizeClubLogoSrc('javascript:alert(1)'), null);
   assert.equal(normalizeClubLogoSrc(''), null);
-});
-
-test('analyzeMigrationCandidates summarizes categories accurately without leaking passwords', () => {
-  const preview = analyzeMigrationCandidates([
-    { id: 'u1', name: 'Bereits Übernommen', email: 'u1@test.de', authUid: 'uid-1' },
-    { id: 'u2', name: 'Kurzpasswort Mitglied', email: 'u2@test.de', password: 'ab12' },
-    { id: 'u3', name: 'Langes Passwort', email: 'u3@test.de', password: 'geheim123' },
-    { id: 'u4', name: 'Ohne Passwort', email: 'u4@test.de', password: '' },
-    { id: 'u5', name: 'Doppel Mail A', email: 'dup@test.de', password: 'pw1234' },
-    { id: 'u6', name: 'Doppel Mail B', email: 'DUP@test.de', password: 'pw5678' },
-    { id: 'u7', name: 'Ungültige Mail', email: 'keine-mail', password: 'pw9999' },
-  ]);
-
-  assert.equal(preview.totalMembers, 7);
-  assert.equal(preview.alreadyMigratedCount, 1);
-  assert.equal(preview.withPasswordCount, 5);
-  assert.equal(preview.shortPasswordCount, 1);
-  assert.deepEqual(preview.shortPasswordMembers, [{ id: 'u2', name: 'Kurzpasswort Mitglied' }]);
-  assert.equal(preview.withoutPasswordCount, 1);
-  assert.equal(preview.duplicateOrInvalidEmailCount, 3);
-  assert.deepEqual(preview.readyToMigrateIds, ['u2', 'u3']);
-
-  // Verify zero plaintext passwords leak into the preview object
-  const serialized = JSON.stringify(preview);
-  assert.equal(serialized.includes('ab12'), false);
-  assert.equal(serialized.includes('geheim123'), false);
-  assert.equal(serialized.includes('pw1234'), false);
-  assert.equal(serialized.includes('pw5678'), false);
-  assert.equal(serialized.includes('pw9999'), false);
-});
-
-test('analyzeMigrationCandidates detects missing members and loginNames entries for existing authUid profiles', () => {
-  const preview = analyzeMigrationCandidates(
-    [
-      { id: 'u-ok', name: 'Vollständig Da', email: 'ok@test.de', authUid: 'uid-ok' },
-      { id: 'u-no-member', name: 'Fehlend Member', email: 'nom@test.de', authUid: 'uid-no-m' },
-      { id: 'u-no-login', name: 'Fehlend Name', email: 'nol@test.de', authUid: 'uid-no-l' },
-      { id: 'u-both', name: 'Beides Fehlt', email: 'both@test.de', authUid: 'uid-both' },
-      { id: 'u-stale', name: 'Veraltete Mail', email: 'new@test.de', authUid: 'uid-stale' },
-      { id: 'u-legacy', name: 'Noch Alt', email: 'alt@test.de', password: 'pw1234' },
-    ],
-    {
-      membersByUid: new Map([
-        ['uid-ok', 'u-ok'],
-        ['uid-no-l', 'u-no-login'],
-        ['uid-stale', 'u-stale'],
-      ]),
-      loginNamesByKey: new Map([
-        ['vollständig da', 'ok@test.de'],
-        ['fehlend member', 'nom@test.de'],
-        ['veraltete mail', 'old@test.de'],
-      ]),
-    }
-  );
-
-  assert.equal(preview.alreadyMigratedCount, 5);
-  assert.equal(preview.missingMappingsCount, 4);
-  assert.deepEqual(preview.missingMappingMembers, [
-    {
-      id: 'u-no-member',
-      name: 'Fehlend Member',
-      email: 'nom@test.de',
-      authUid: 'uid-no-m',
-      missingMemberMapping: true,
-      missingLoginNameMapping: false,
-    },
-    {
-      id: 'u-no-login',
-      name: 'Fehlend Name',
-      email: 'nol@test.de',
-      authUid: 'uid-no-l',
-      missingMemberMapping: false,
-      missingLoginNameMapping: true,
-    },
-    {
-      id: 'u-both',
-      name: 'Beides Fehlt',
-      email: 'both@test.de',
-      authUid: 'uid-both',
-      missingMemberMapping: true,
-      missingLoginNameMapping: true,
-    },
-    {
-      id: 'u-stale',
-      name: 'Veraltete Mail',
-      email: 'new@test.de',
-      authUid: 'uid-stale',
-      missingMemberMapping: false,
-      missingLoginNameMapping: true,
-    },
-  ]);
-  assert.deepEqual(preview.readyToMigrateIds, ['u-legacy']);
 });
 
 test('authenticateWithSuffixFallback tries suffixed first, falls back once to raw + updatePassword, and propagates errors', async () => {
@@ -269,3 +179,47 @@ test('mapFirebaseAuthError returns German error messages for Firebase Auth error
   );
 });
 
+test('reauthenticateWithSuffixFallback tries suffixed first and falls back to raw only on credential mismatch', async () => {
+  const attempts: string[] = [];
+  await reauthenticateWithSuffixFallback({
+    rawPassword: 'geheim1',
+    reauthenticateFn: async (pw) => {
+      attempts.push(pw);
+    },
+  });
+  assert.deepEqual(attempts, [`geheim1${AUTH_PW_SUFFIX}`]);
+
+  const attempts2: string[] = [];
+  await reauthenticateWithSuffixFallback({
+    rawPassword: 'geheim1',
+    reauthenticateFn: async (pw) => {
+      attempts2.push(pw);
+      if (pw.endsWith(AUTH_PW_SUFFIX)) {
+        throw Object.assign(new Error('bad'), { code: 'auth/invalid-credential' });
+      }
+    },
+  });
+  assert.deepEqual(attempts2, [`geheim1${AUTH_PW_SUFFIX}`, 'geheim1']);
+
+  const attempts3: string[] = [];
+  await assert.rejects(
+    reauthenticateWithSuffixFallback({
+      rawPassword: 'geheim1',
+      reauthenticateFn: async (pw) => {
+        attempts3.push(pw);
+        throw Object.assign(new Error('offline'), { code: 'auth/network-request-failed' });
+      },
+    }),
+    /offline/
+  );
+  assert.deepEqual(attempts3, [`geheim1${AUTH_PW_SUFFIX}`]);
+});
+
+test('isAccountDeleteConfirmation accepts the confirm word case-insensitively only', () => {
+  assert.equal(ACCOUNT_DELETE_CONFIRM_WORD, 'LÖSCHEN');
+  assert.equal(isAccountDeleteConfirmation('LÖSCHEN'), true);
+  assert.equal(isAccountDeleteConfirmation('  löschen '), true);
+  assert.equal(isAccountDeleteConfirmation('loeschen'), false);
+  assert.equal(isAccountDeleteConfirmation(''), false);
+  assert.equal(isAccountDeleteConfirmation('ja'), false);
+});
