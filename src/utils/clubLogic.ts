@@ -372,6 +372,22 @@ export function getUserInitials(user?: Partial<UserProfile> | null): string {
   return 'NK';
 }
 
+function normalizeAndDeduplicateEmails(rawEmails: Array<string | undefined | null>): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of rawEmails) {
+    if (typeof raw !== 'string') continue;
+    const normalized = raw.trim().toLowerCase();
+    if (!normalized || /\s/.test(normalized) || !normalized.includes('@')) continue;
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+      if (result.length >= 500) break;
+    }
+  }
+  return result;
+}
+
 /**
  * Resolves recipient email addresses for the email messenger
  */
@@ -383,7 +399,7 @@ export function resolveRecipients(
 ): { display: string; emails: string[]; count: number } {
   if (type === 'verteiler_praesident') {
     const targets = users.filter(u => Boolean(u.isPraesident));
-    const validEmails = targets.map(u => u.email).filter(e => Boolean(e) && e.includes('@'));
+    const validEmails = normalizeAndDeduplicateEmails(targets.map(u => u.email));
     const names = targets.map(u => u.name).join(', ');
     return {
       display: targets.length > 0 
@@ -396,7 +412,7 @@ export function resolveRecipients(
 
   if (type === 'verteiler_zugmarschall') {
     const targets = users.filter(u => Boolean(u.isZugmarschall));
-    const validEmails = targets.map(u => u.email).filter(e => Boolean(e) && e.includes('@'));
+    const validEmails = normalizeAndDeduplicateEmails(targets.map(u => u.email));
     const names = targets.map(u => u.name).join(', ');
     return {
       display: targets.length > 0 
@@ -408,7 +424,7 @@ export function resolveRecipients(
   }
 
   if (type === 'all') {
-    const validEmails = users.map(u => u.email).filter(e => Boolean(e) && e.includes('@'));
+    const validEmails = normalizeAndDeduplicateEmails(users.map(u => u.email));
     return {
       display: `An alle Mitglieder (${validEmails.length} Personen im Narrenkreis Bruchsal)`,
       emails: validEmails,
@@ -417,9 +433,9 @@ export function resolveRecipients(
   }
 
   if (type === 'multiple') {
-    const ids = targetId ? targetId.split(',').filter(Boolean) : [];
+    const ids = targetId ? targetId.split(',').map(s => s.trim()).filter(Boolean) : [];
     const targetUsers = users.filter(u => ids.includes(u.id));
-    const emails = targetUsers.map(u => u.email).filter(e => Boolean(e) && e.includes('@'));
+    const emails = normalizeAndDeduplicateEmails(targetUsers.map(u => u.email));
     const names = targetUsers.map(u => u.name).join(', ');
     return {
       display: targetUsers.length > 0 
@@ -433,7 +449,7 @@ export function resolveRecipients(
   if (type === 'club') {
     const targetClub = clubs.find(c => c.id === targetId);
     const clubMembers = users.filter(u => u.clubId === targetId);
-    const emails = clubMembers.map(u => u.email).filter(e => Boolean(e) && e.includes('@'));
+    const emails = normalizeAndDeduplicateEmails(clubMembers.map(u => u.email));
     const clubName = targetClub?.name || 'Ausgewählter Verein';
     return {
       display: `Verein: ${clubName} (${emails.length} Mitglieder)`,
@@ -445,17 +461,122 @@ export function resolveRecipients(
   // Single person
   const targetUser = users.find(u => u.id === targetId);
   if (targetUser && targetUser.email) {
-    return {
-      display: `${targetUser.name} (${targetUser.email})`,
-      emails: [targetUser.email],
-      count: 1
-    };
+    const emails = normalizeAndDeduplicateEmails([targetUser.email]);
+    if (emails.length > 0) {
+      return {
+        display: `${targetUser.name} (${emails[0]})`,
+        emails,
+        count: emails.length
+      };
+    }
   }
 
   return {
     display: 'Kein Empfänger ausgewählt',
     emails: [],
     count: 0
+  };
+}
+
+export interface SentEmailMigrationPreview {
+  totalEmails: number;
+  needingBackfillCount: number;
+  alreadyCompleteCount: number;
+  pendingEmailIds: string[];
+}
+
+export interface SentEmailMigrationResult {
+  totalChecked: number;
+  updatedCount: number;
+  skippedCount: number;
+  errorCount: number;
+  errors: Array<{ id: string; subject: string; reason: string }>;
+  previewAfter: SentEmailMigrationPreview;
+}
+
+/**
+ * Computes the complete, deduplicated, lowercase recipientEmails list for a SentEmail
+ * including all resolved members for club, Verteiler, multiple, or all broadcasts.
+ */
+export function buildCompleteRecipientEmails(
+  email: SentEmail,
+  users: UserProfile[],
+  _clubs: Club[]
+): string[] {
+  const existing = Array.isArray(email.recipientEmails) ? email.recipientEmails : [];
+  let resolvedTargets: string[] = [];
+
+  switch (email.recipientType) {
+    case 'all':
+      resolvedTargets = users.map(u => u.email);
+      break;
+    case 'club':
+      resolvedTargets = email.targetId
+        ? users.filter(u => u.clubId === email.targetId).map(u => u.email)
+        : [];
+      break;
+    case 'verteiler_praesident':
+      resolvedTargets = users.filter(u => Boolean(u.isPraesident)).map(u => u.email);
+      break;
+    case 'verteiler_zugmarschall':
+      resolvedTargets = users.filter(u => Boolean(u.isZugmarschall)).map(u => u.email);
+      break;
+    case 'multiple': {
+      const ids = email.targetId ? email.targetId.split(',').map(s => s.trim()).filter(Boolean) : [];
+      resolvedTargets = ids.length > 0
+        ? users.filter(u => ids.includes(u.id)).map(u => u.email)
+        : [];
+      break;
+    }
+    case 'person':
+      resolvedTargets = email.targetId
+        ? users.filter(u => u.id === email.targetId).map(u => u.email)
+        : [];
+      break;
+    default:
+      resolvedTargets = [];
+  }
+
+  return normalizeAndDeduplicateEmails([...existing, ...resolvedTargets]);
+}
+
+export function doesSentEmailNeedRecipientBackfill(
+  email: SentEmail,
+  users: UserProfile[],
+  clubs: Club[]
+): boolean {
+  if (!Array.isArray(email.recipientEmails)) {
+    return true;
+  }
+  const complete = buildCompleteRecipientEmails(email, users, clubs);
+  if (email.recipientEmails.length !== complete.length) {
+    return true;
+  }
+  for (let i = 0; i < complete.length; i++) {
+    const raw = email.recipientEmails[i];
+    if (typeof raw !== 'string' || raw !== complete[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function computeSentEmailMigrationPreview(
+  emails: SentEmail[],
+  users: UserProfile[],
+  clubs: Club[]
+): SentEmailMigrationPreview {
+  const pendingEmailIds: string[] = [];
+  for (const email of emails) {
+    if (doesSentEmailNeedRecipientBackfill(email, users, clubs)) {
+      pendingEmailIds.push(email.id);
+    }
+  }
+  return {
+    totalEmails: emails.length,
+    needingBackfillCount: pendingEmailIds.length,
+    alreadyCompleteCount: emails.length - pendingEmailIds.length,
+    pendingEmailIds,
   };
 }
 
@@ -616,13 +737,22 @@ export function getEmailsForUser(
   emails: SentEmail[],
   folder: 'sent' | 'inbox' | 'all' = 'sent'
 ): SentEmail[] {
+  const normEmail = (userEmail || '').trim().toLowerCase();
+  const isSender = (m: SentEmail) =>
+    m.senderUserId === userId ||
+    (!m.senderUserId && Boolean(normEmail) && (m.fromEmail || '').trim().toLowerCase() === normEmail);
+  const hasRecipientEmail = (m: SentEmail) =>
+    Boolean(normEmail) &&
+    Array.isArray(m.recipientEmails) &&
+    m.recipientEmails.some(e => typeof e === 'string' && e.trim().toLowerCase() === normEmail);
+
   if (folder === 'sent') {
-    return emails.filter(m => m.senderUserId === userId);
+    return emails.filter(isSender);
   }
   if (folder === 'inbox') {
     return emails.filter(m => {
-      if (m.senderUserId === userId) return false;
-      if (m.recipientEmails && m.recipientEmails.includes(userEmail)) return true;
+      if (isSender(m)) return false;
+      if (hasRecipientEmail(m)) return true;
       if (m.recipientType === 'club' && m.targetId === userClubId) return true;
       if (m.recipientType === 'all') return true;
       return false;
@@ -630,8 +760,8 @@ export function getEmailsForUser(
   }
   // folder === 'all'
   return emails.filter(m => {
-    if (m.senderUserId === userId) return true;
-    if (m.recipientEmails && m.recipientEmails.includes(userEmail)) return true;
+    if (isSender(m)) return true;
+    if (hasRecipientEmail(m)) return true;
     if (m.recipientType === 'club' && m.targetId === userClubId) return true;
     if (m.recipientType === 'all') return true;
     return false;
@@ -647,25 +777,32 @@ export function clearMailboxForUser(
   emails: SentEmail[],
   folder: 'sent' | 'inbox' | 'all' = 'sent'
 ): SentEmail[] {
+  const normEmail = (userEmail || '').trim().toLowerCase();
+  const isSentByMe = (m: SentEmail) =>
+    m.senderUserId === userId ||
+    (Boolean(normEmail) && (m.fromEmail || '').trim().toLowerCase() === normEmail);
+  const isReceivedByMe = (m: SentEmail) =>
+    Boolean(normEmail) &&
+    Array.isArray(m.recipientEmails) &&
+    m.recipientEmails.some(e => typeof e === 'string' && e.trim().toLowerCase() === normEmail);
+
   if (folder === 'sent') {
     // Keep emails where sender is NOT this user
-    return emails.filter(m => m.senderUserId !== userId && m.fromEmail !== userEmail);
+    return emails.filter(m => !isSentByMe(m));
   }
   if (folder === 'inbox') {
     return emails.filter(m => {
       // Keep emails sent by this user
-      if (m.senderUserId === userId || m.fromEmail === userEmail) return true;
+      if (isSentByMe(m)) return true;
       // Filter out incoming to this user
-      if (m.recipientEmails && m.recipientEmails.includes(userEmail)) return false;
+      if (isReceivedByMe(m)) return false;
       return true;
     });
   }
   // folder === 'all': Remove all sent by this user AND clear incoming to this user
   return emails.filter(m => {
-    const isSentByMe = m.senderUserId === userId || m.fromEmail === userEmail;
-    if (isSentByMe) return false;
-    const isReceivedByMe = m.recipientEmails && m.recipientEmails.includes(userEmail);
-    if (isReceivedByMe) return false;
+    if (isSentByMe(m)) return false;
+    if (isReceivedByMe(m)) return false;
     return true;
   });
 }

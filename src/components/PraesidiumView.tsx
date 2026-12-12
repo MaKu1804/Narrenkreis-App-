@@ -41,6 +41,8 @@ import {
   VEREINIGUNG_ROLES,
   VereinigungRole,
   VereinigungSettings,
+  SentEmailMigrationPreview,
+  SentEmailMigrationResult,
   isPraesidiumMember,
   isVereinigungNewsManager,
   resolveClubWebsite
@@ -64,6 +66,8 @@ import {
 import {
   getFileMigrationPreviewStats,
   runFileStorageMigration,
+  getSentEmailMigrationPreviewStats,
+  runSentEmailRecipientMigration,
 } from '../utils/firebaseService';
 import { ClubLogo, MemberClubLogos, VereinigungBadgeLogo } from './ClubLogo';
 import { UserAvatar } from './UserAvatar';
@@ -208,10 +212,36 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
     }
   };
 
+  // Präsidium sentEmails recipientEmails backfill state
+  const [emailMigrationPreview, setEmailMigrationPreview] =
+    useState<SentEmailMigrationPreview | null>(null);
+  const [emailMigrationLoading, setEmailMigrationLoading] = useState(false);
+  const [emailMigrationError, setEmailMigrationError] = useState<string | null>(null);
+  const [emailMigrationRunning, setEmailMigrationRunning] = useState(false);
+  const [emailMigrationProgress, setEmailMigrationProgress] = useState<string | null>(null);
+  const [emailMigrationResult, setEmailMigrationResult] =
+    useState<SentEmailMigrationResult | null>(null);
+
+  const loadSentEmailMigrationPreview = async () => {
+    setEmailMigrationLoading(true);
+    setEmailMigrationError(null);
+    try {
+      const summary = await getSentEmailMigrationPreviewStats(allUsers, clubs);
+      setEmailMigrationPreview(summary);
+    } catch (err) {
+      setEmailMigrationError(
+        err instanceof Error ? err.message : 'Nachrichten-Vorschau konnte nicht geladen werden.'
+      );
+    } finally {
+      setEmailMigrationLoading(false);
+    }
+  };
+
   React.useEffect(() => {
     if (isAuthorized && activePraesidiumTab === 'mitglieder') {
       void loadMigrationPreview();
       void loadFileMigrationPreview();
+      void loadSentEmailMigrationPreview();
     }
   }, [isAuthorized, activePraesidiumTab, allUsers.length]);
 
@@ -252,6 +282,30 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
     } finally {
       setFileMigrationRunning(false);
       setFileMigrationProgress(null);
+    }
+  };
+
+  const handleStartSentEmailMigration = async () => {
+    setEmailMigrationRunning(true);
+    setEmailMigrationError(null);
+    setEmailMigrationProgress('Prüfe gespeicherte Nachrichten und Empfängerlisten...');
+    try {
+      const result = await runSentEmailRecipientMigration(
+        allUsers,
+        clubs,
+        (current, total, label) => {
+          setEmailMigrationProgress(`Aktualisiere (${current} von ${total}): ${label}`);
+        }
+      );
+      setEmailMigrationResult(result);
+      setEmailMigrationPreview(result.previewAfter);
+    } catch (err) {
+      setEmailMigrationError(
+        err instanceof Error ? err.message : 'Fehler beim Nachtragen der Nachrichten-Empfänger.'
+      );
+    } finally {
+      setEmailMigrationRunning(false);
+      setEmailMigrationProgress(null);
     }
   };
 
@@ -1348,6 +1402,96 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
                     {fileMigrationResult.errors.map((errItem) => (
                       <li key={`${errItem.collection}:${errItem.id}`}>
                         {errItem.title} ({errItem.collection}): {errItem.reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* One-time idempotent SentEmail recipientEmails Backfill Panel */}
+          <div className="bg-white rounded-2xl border border-emerald-200 p-5 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-emerald-700" />
+                  <span>Nachrichten-Empfänger nachtragen (recipientEmails)</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Ergänzt bei bestehenden Vereins-, Verteiler- und Rundmails vollständige, kleingeschriebene Empfänger-Listen, damit jedes Mitglied nur eigene und empfangene Nachrichten liest. Gefahrlos wiederholbar.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 self-start sm:self-auto">
+                <button
+                  type="button"
+                  disabled={emailMigrationLoading || emailMigrationRunning}
+                  onClick={loadSentEmailMigrationPreview}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${emailMigrationLoading ? 'animate-spin' : ''}`} />
+                  <span>Vorschau aktualisieren</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    emailMigrationRunning ||
+                    emailMigrationLoading ||
+                    !emailMigrationPreview ||
+                    emailMigrationPreview.needingBackfillCount === 0
+                  }
+                  onClick={handleStartSentEmailMigration}
+                  className="px-3.5 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg shadow-2xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle className="w-3.5 h-3.5" />
+                  <span>{emailMigrationRunning ? 'Trage nach...' : 'Empfänger jetzt nachtragen'}</span>
+                </button>
+              </div>
+            </div>
+
+            {emailMigrationError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{emailMigrationError}</span>
+              </div>
+            )}
+
+            {emailMigrationProgress && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl text-xs font-medium">
+                {emailMigrationProgress}
+              </div>
+            )}
+
+            {emailMigrationPreview && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[11px] text-slate-500 block">Nachrichten gesamt</span>
+                  <span className="text-lg font-bold text-slate-900 tabular-nums">{emailMigrationPreview.totalEmails}</span>
+                </div>
+                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200">
+                  <span className="text-[11px] text-amber-800 block">Empfänger noch offen</span>
+                  <span className="text-lg font-bold text-amber-950 tabular-nums">{emailMigrationPreview.needingBackfillCount}</span>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                  <span className="text-[11px] text-emerald-700 block">Vollständig</span>
+                  <span className="text-lg font-bold text-emerald-900 tabular-nums">{emailMigrationPreview.alreadyCompleteCount}</span>
+                </div>
+              </div>
+            )}
+
+            {emailMigrationResult && (
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
+                <div className="flex flex-wrap items-center gap-3 font-bold">
+                  <span className="text-slate-700">Geprüft: {emailMigrationResult.totalChecked}</span>
+                  <span className="text-emerald-700">Aktualisiert: {emailMigrationResult.updatedCount}</span>
+                  <span className="text-amber-700">Übersprungen: {emailMigrationResult.skippedCount}</span>
+                  <span className="text-rose-700">Fehler: {emailMigrationResult.errorCount}</span>
+                </div>
+                {emailMigrationResult.errors.length > 0 && (
+                  <ul className="list-disc list-inside text-rose-700 space-y-0.5">
+                    {emailMigrationResult.errors.map((errItem) => (
+                      <li key={errItem.id}>
+                        {errItem.subject}: {errItem.reason}
                       </li>
                     ))}
                   </ul>

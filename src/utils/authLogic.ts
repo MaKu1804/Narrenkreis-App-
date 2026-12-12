@@ -2,6 +2,8 @@ import type { UserProfile } from './clubLogic';
 
 export const AUTH_PW_SUFFIX = '#NK-Bruchsal';
 export const MIN_NEW_PASSWORD_LENGTH = 6;
+export const DUPLICATE_LOGIN_NAME_MESSAGE =
+  'Dieser Name ist schon vergeben, bitte melde dich mit deiner E-Mail-Adresse an.';
 
 export function applyPasswordSuffix(rawPassword: string): string {
   return `${rawPassword}${AUTH_PW_SUFFIX}`;

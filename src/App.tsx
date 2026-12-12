@@ -30,6 +30,9 @@ import {
   sanitizeUserProfileForClient,
   parsePasswordResetParams,
   normalizeClubLogoSrc,
+  DUPLICATE_LOGIN_NAME_MESSAGE,
+  normalizeEmail,
+  isValidEmail,
 } from './utils/authLogic';
 import {
   resolveProfileForFirebaseUser,
@@ -86,7 +89,7 @@ import { AuthModal, VerificationContext } from './components/AuthModal';
 import { LegalModal } from './components/LegalModal';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { LogIn, Share2, Check, Smartphone, Sun, Moon } from 'lucide-react';
+import { LogIn, Share2, Check, Smartphone, Sun, Moon, AlertCircle, X } from 'lucide-react';
 import { auth, testConnection, reconnectFirestoreNetwork, clearFirestoreOfflineCache } from './utils/firebase';
 import {
   STORAGE_KEY_PREFIX,
@@ -95,6 +98,7 @@ import {
 } from './utils/storagePrivacy';
 import { 
   initializeFirestoreData, 
+  dbLoadClubsOnce,
   subscribeToUsers, 
   subscribeToClubs, 
   subscribeToProtocols, 
@@ -188,6 +192,7 @@ export default function App() {
       return null;
     }
   });
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const [forumPosts, setForumPosts] = useState<ForumPost[]>(() => {
     try {
@@ -423,6 +428,7 @@ export default function App() {
     authUserProfileRef.current = null;
     setAuthUserProfile(null);
     setPendingVerificationContext(null);
+    setAuthNotice(null);
     setUsers([]);
     setClubs(INITIAL_CLUBS);
     setForumPosts([]);
@@ -550,7 +556,12 @@ export default function App() {
     try {
       await reconnectFirestoreNetwork();
       const includeVereinigung = isPraesidium || canManageVereinigung;
-      const fresh = await syncAllFromFirestore({ includeVereinigung });
+      const fresh = await syncAllFromFirestore({
+        includeVereinigung,
+        isPraesidium,
+        profileId: currentUser.id,
+        userEmail: currentUser.email,
+      });
       if (fresh.users.length > 0) {
         setUsers(sanitizeUsersForClient(fresh.users));
       }
@@ -573,9 +584,7 @@ export default function App() {
       if (fresh.excursions.length > 0) {
         setExcursions(fresh.excursions);
       }
-      if (fresh.sentEmails.length > 0) {
-        setSentEmails(fresh.sentEmails);
-      }
+      setSentEmails(fresh.sentEmails);
       if (includeVereinigung) {
         setVereinigungEntries(fresh.vereinigungEntries);
         setVereinigungSettings(fresh.vereinigungSettings);
@@ -618,7 +627,7 @@ export default function App() {
     } finally {
       setIsSyncing(false);
     }
-  }, [authenticatedMemberUid, isPraesidium, canManageVereinigung]);
+  }, [authenticatedMemberUid, isPraesidium, canManageVereinigung, currentUser.id, currentUser.email]);
 
   // Firestore Cloud Database Realtime Sync & Initialization (nur für angemeldete Mitglieder)
   useEffect(() => {
@@ -657,9 +666,16 @@ export default function App() {
     const unsubExcursions = subscribeToExcursions((freshExcursions) => {
       setExcursions(freshExcursions);
     });
-    const unsubEmails = subscribeToSentEmails((freshEmails) => {
-      setSentEmails(freshEmails);
-    });
+    const unsubEmails = subscribeToSentEmails(
+      {
+        isPraesidium,
+        profileId: currentUser.id,
+        userEmail: currentUser.email,
+      },
+      (freshEmails) => {
+        setSentEmails(freshEmails);
+      }
+    );
 
     let unsubVereinigung: () => void = () => {};
     let unsubVereinigungSettings: () => void = () => {};
@@ -730,7 +746,7 @@ export default function App() {
       unsubTuevSlotFiles();
       unsubOzmFiles();
     };
-  }, [authenticatedMemberUid, isPraesidium, canManageVereinigung]);
+  }, [authenticatedMemberUid, isPraesidium, canManageVereinigung, currentUser.id, currentUser.email]);
 
   // Einmalige Bereinigung: Entfernt veraltete Beispieldaten sowie alte unsichere Auth-Speicherwerte aus localStorage
   useEffect(() => {
@@ -773,6 +789,14 @@ export default function App() {
         setOzmFiles([]);
         clearClubDataFromLocalStorage();
         setAuthLoading(false);
+
+        // Load public clubs catalog once from Firestore so registration lists all clubs (fallback stays INITIAL_CLUBS)
+        void dbLoadClubsOnce().then((publicClubs) => {
+          if (!active || auth.currentUser) return;
+          if (publicClubs && publicClubs.length > 0) {
+            setClubs(publicClubs);
+          }
+        });
         return;
       }
 
@@ -825,10 +849,17 @@ export default function App() {
 
   // Profile-specific inbox emails for notifications
   const userInboxEmails = useMemo(() => {
+    const normCurrentEmail = normalizeEmail(currentUser.email || '');
     return sentEmails.filter(m => {
-      const isSender = m.senderUserId === currentUser.id || (!m.senderUserId && m.fromEmail === currentUser.email);
+      const isSender =
+        m.senderUserId === currentUser.id ||
+        (!m.senderUserId && Boolean(normCurrentEmail) && normalizeEmail(m.fromEmail || '') === normCurrentEmail);
       if (isSender) return false;
-      if (m.recipientEmails && m.recipientEmails.includes(currentUser.email)) return true;
+      if (
+        Array.isArray(m.recipientEmails) &&
+        Boolean(normCurrentEmail) &&
+        m.recipientEmails.some(e => typeof e === 'string' && normalizeEmail(e) === normCurrentEmail)
+      ) return true;
       if (m.recipientType === 'club' && m.targetId === currentUser.clubId) return true;
       if (m.recipientType === 'all') return true;
       if (m.recipientType === 'verteiler_praesident' && currentUser.isPraesident) return true;
@@ -895,14 +926,34 @@ export default function App() {
   const handleUpdateUser = (updated: UserProfile) => {
     const cleanUpdated = sanitizeUserProfileForClient(updated);
     if (!isPraesidium && cleanUpdated.id !== currentUser.id) return;
-    const previousUser = users.find(u => u.id === cleanUpdated.id);
-    setUsers(prev => prev.map(u => u.id === cleanUpdated.id ? cleanUpdated : u));
-    if (authUserProfileRef.current?.id === cleanUpdated.id) {
-      authUserProfileRef.current = cleanUpdated;
-      setAuthUserProfile(cleanUpdated);
+    const previousUser =
+      users.find(u => u.id === cleanUpdated.id) ||
+      (cleanUpdated.id === currentUser.id ? currentUser : undefined);
+
+    const effectiveUpdated: UserProfile =
+      !isPraesidium && previousUser
+        ? {
+            ...cleanUpdated,
+            email: previousUser.email,
+            isPraesident: previousUser.isPraesident,
+            isZugmarschall: previousUser.isZugmarschall,
+            praesidiumRole: previousUser.praesidiumRole ?? null,
+            vereinigungRole: previousUser.vereinigungRole ?? null,
+            authUid: previousUser.authUid,
+          }
+        : cleanUpdated;
+
+    setUsers(prev => prev.map(u => u.id === effectiveUpdated.id ? effectiveUpdated : u));
+    if (authUserProfileRef.current?.id === effectiveUpdated.id) {
+      authUserProfileRef.current = effectiveUpdated;
+      setAuthUserProfile(effectiveUpdated);
     }
-    dbSaveUser(cleanUpdated);
-    void syncLoginNameAfterProfileUpdate(previousUser, cleanUpdated);
+    dbSaveUser(effectiveUpdated);
+    void syncLoginNameAfterProfileUpdate(previousUser, effectiveUpdated).then(({ loginNameConflict }) => {
+      if (loginNameConflict) {
+        setAuthNotice(DUPLICATE_LOGIN_NAME_MESSAGE);
+      }
+    });
   };
 
   const handleDeleteUser = (userId: string) => {
@@ -911,7 +962,7 @@ export default function App() {
     setUsers(prev => prev.filter(u => u.id !== userId));
     dbDeleteUser(userId);
     if (target?.name) {
-      void dbDeleteLoginName(target.name);
+      void dbDeleteLoginName(target.name, target.email);
     }
     if (target?.authUid) {
       void dbDeleteMemberMapping(target.authUid);
@@ -956,8 +1007,23 @@ export default function App() {
 
   // Messenger & Mailbox handlers
   const handleSendEmail = (email: SentEmail) => {
-    setSentEmails(prev => [email, ...prev]);
-    dbSaveSentEmail(email);
+    const seen = new Set<string>();
+    const normalizedRecipients: string[] = [];
+    for (const raw of email.recipientEmails || []) {
+      const clean = normalizeEmail(raw || '');
+      if (clean && isValidEmail(clean) && !seen.has(clean)) {
+        seen.add(clean);
+        normalizedRecipients.push(clean);
+        if (normalizedRecipients.length >= 500) break;
+      }
+    }
+    const normalizedEmail: SentEmail = {
+      ...email,
+      fromEmail: normalizeEmail(email.fromEmail || ''),
+      recipientEmails: normalizedRecipients,
+    };
+    setSentEmails(prev => [normalizedEmail, ...prev]);
+    dbSaveSentEmail(normalizedEmail);
   };
 
   const handleClearMailbox = (folder: 'sent' | 'inbox' | 'all') => {
@@ -1012,7 +1078,10 @@ export default function App() {
     });
   };
 
-  const handleRegister = (newUser: UserProfile) => {
+  const handleRegister = (
+    newUser: UserProfile,
+    meta?: { duplicateLoginName?: boolean }
+  ) => {
     const fbUser = auth.currentUser;
     if (!fbUser) return;
     if (newUser.authUid && newUser.authUid !== fbUser.uid) return;
@@ -1030,6 +1099,7 @@ export default function App() {
     authUserProfileRef.current = cleanUser;
     setAuthUserProfile(cleanUser);
     setPendingVerificationContext(null);
+    setAuthNotice(meta?.duplicateLoginName ? DUPLICATE_LOGIN_NAME_MESSAGE : null);
   };
 
   const handleRatePost = (postId: string, score: number) => {
@@ -1760,6 +1830,27 @@ export default function App() {
         {/* PWA Install Banner */}
         {!isPwaBannerDismissed && (
           <PWAInstallBanner onDismiss={handleDismissPwaBanner} />
+        )}
+
+        {/* Duplicate Login Name Notice Banner */}
+        {authNotice && (
+          <div
+            role="status"
+            className="p-3.5 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 rounded-xl text-xs flex items-center justify-between gap-3 shadow-2xs"
+          >
+            <div className="flex items-start sm:items-center gap-2.5">
+              <AlertCircle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+              <span className="font-medium leading-relaxed">{authNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAuthNotice(null)}
+              className="p-1 rounded-lg hover:bg-amber-200/60 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-300 shrink-0 cursor-pointer"
+              aria-label="Hinweis schließen"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         )}
 
         {/* Tab 1: FORUM */}

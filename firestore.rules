@@ -87,6 +87,14 @@ service cloud.firestore {
       return roleVal(incoming(), field) == roleVal(existing(), field);
     }
 
+    function boolVal(data, field) {
+      return (field in data) ? (data[field] == true) : false;
+    }
+
+    function isBoolFlagUnchanged(field) {
+      return boolVal(incoming(), field) == boolVal(existing(), field);
+    }
+
     function hasNoPrivilegedRoleOnCreate(data) {
       return roleVal(data, 'praesidiumRole') == null
         && roleVal(data, 'vereinigungRole') == null
@@ -94,13 +102,17 @@ service cloud.firestore {
         && (!('isZugmarschall' in data) || data.isZugmarschall == false);
     }
 
-    function emailMatchesAuth(emailValue) {
+    function hasAuthTokenEmail() {
       return isSignedIn()
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0;
+    }
+
+    function authTokenEmailMatches(emailValue) {
+      return hasAuthTokenEmail()
         && emailValue is string
-        && (
-          ('email' in request.auth.token && request.auth.token.email is string && emailValue.lower() == request.auth.token.email.lower())
-          || (isMember() && 'email' in myProfile() && myProfile().email is string && emailValue.lower() == myProfile().email.lower())
-        );
+        && emailValue.lower() == request.auth.token.email.lower();
     }
 
     // ================= DOMAIN VALIDATORS =================
@@ -505,15 +517,27 @@ service cloud.firestore {
     // ================= COLLECTIONS =================
 
     // Name-to-email single-document lookup: unauthenticated get permitted, list only for Präsidium
+    // Create requires non-existent doc and auth token email match; update/delete only for existing owner (token email) or Präsidium
     match /loginNames/{nameKey} {
       allow get: if isLoginNameKey(nameKey);
       allow list: if isPraesidium();
-      allow create, update: if isLoginNameKey(nameKey)
+      allow create: if isLoginNameKey(nameKey)
         && noPasswordField(incoming())
         && isValidLoginNameMapping(incoming())
-        && (isPraesidium() || emailMatchesAuth(incoming().email));
+        && !exists(/databases/$(database)/documents/loginNames/$(nameKey))
+        && (isPraesidium() || authTokenEmailMatches(incoming().email));
+      allow update: if isLoginNameKey(nameKey)
+        && noPasswordField(incoming())
+        && isValidLoginNameMapping(incoming())
+        && (
+          isPraesidium()
+          || (
+            authTokenEmailMatches(existing().email)
+            && authTokenEmailMatches(incoming().email)
+          )
+        );
       allow delete: if isLoginNameKey(nameKey)
-        && (isPraesidium() || emailMatchesAuth(existing().email));
+        && (isPraesidium() || authTokenEmailMatches(existing().email));
     }
 
     // Mapping Firebase Auth UID -> users profileId
@@ -536,9 +560,9 @@ service cloud.firestore {
       allow delete: if isValidId(authUid) && isPraesidium();
     }
 
-    // Member clubs directory (Präsidium-only mutations)
+    // Member clubs directory (publicly readable for registration; Präsidium-only mutations)
     match /clubs/{clubId} {
-      allow read: if isMember();
+      allow read: if true;
       allow create, update: if isPraesidium()
         && isValidId(clubId)
         && noPasswordField(incoming())
@@ -547,7 +571,7 @@ service cloud.firestore {
       allow delete: if isPraesidium() && isValidId(clubId);
     }
 
-    // Member profiles (self-edit restricted; roles, authUid, foreign profiles Präsidium-only; password field banned)
+    // Member profiles (self-edit restricted; roles, distributor flags, email, authUid, foreign profiles Präsidium-only; password field banned)
     match /users/{userId} {
       allow read: if isMember()
         || (isSignedIn() && existing().get('authUid', '') == request.auth.uid);
@@ -561,6 +585,7 @@ service cloud.firestore {
             isSignedIn()
             && 'authUid' in incoming()
             && incoming().authUid == request.auth.uid
+            && authTokenEmailMatches(incoming().email)
             && hasNoPrivilegedRoleOnCreate(incoming())
           )
         );
@@ -577,8 +602,13 @@ service cloud.firestore {
             && existing().authUid == request.auth.uid
             && 'authUid' in incoming()
             && incoming().authUid == existing().authUid
+            && 'email' in existing()
+            && existing().email is string
+            && incoming().email.lower() == existing().email.lower()
             && isRoleUnchanged('praesidiumRole')
             && isRoleUnchanged('vereinigungRole')
+            && isBoolFlagUnchanged('isPraesident')
+            && isBoolFlagUnchanged('isZugmarschall')
           )
         );
       allow delete: if isPraesidium() && isValidId(userId);
@@ -710,9 +740,24 @@ service cloud.firestore {
         && (isPraesidium() || (isMember() && existing().organizerId == myProfileId()));
     }
 
-    // Messenger emails (read for members; create own; delete own/recipient/Präsidium)
+    // Messenger emails (read only for sender, recipient auth token email, or Präsidium; create own; delete own/recipient/Präsidium)
     match /sentEmails/{emailId} {
-      allow read: if isMember();
+      allow read: if isPraesidium()
+        || (
+          isMember()
+          && (
+            ('senderUserId' in existing() && existing().senderUserId == myProfileId())
+            || (
+              hasAuthTokenEmail()
+              && 'recipientEmails' in existing()
+              && existing().recipientEmails is list
+              && (
+                request.auth.token.email in existing().recipientEmails
+                || request.auth.token.email.lower() in existing().recipientEmails
+              )
+            )
+          )
+        );
       allow create: if isMember()
         && isValidId(emailId)
         && noPasswordField(incoming())
@@ -732,8 +777,16 @@ service cloud.firestore {
             isMember()
             && (
               ('senderUserId' in existing() && existing().senderUserId == myProfileId())
-              || existing().fromEmail == myProfile().email
-              || myProfile().email in existing().recipientEmails
+              || ('fromEmail' in existing() && authTokenEmailMatches(existing().fromEmail))
+              || (
+                hasAuthTokenEmail()
+                && 'recipientEmails' in existing()
+                && existing().recipientEmails is list
+                && (
+                  request.auth.token.email in existing().recipientEmails
+                  || request.auth.token.email.lower() in existing().recipientEmails
+                )
+              )
             )
           )
         );

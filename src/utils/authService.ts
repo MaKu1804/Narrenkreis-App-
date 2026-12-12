@@ -372,12 +372,12 @@ export async function resendVerificationEmailForCurrentUser(): Promise<void> {
 
 /**
  * Registers a brand new member via Firebase Authentication + Firestore profile.
- * Never persists any plaintext password.
+ * Never persists any plaintext password and never overwrites an existing loginNames entry.
  */
 export async function registerMemberWithAuth(params: {
   profile: Omit<UserProfile, 'id' | 'authUid'>;
   password: string;
-}): Promise<UserProfile> {
+}): Promise<{ user: UserProfile; loginNameConflict: boolean }> {
   const pwCheck = validateNewPassword(params.password);
   if (!pwCheck.valid) {
     throw new Error(pwCheck.error);
@@ -403,11 +403,13 @@ export async function registerMemberWithAuth(params: {
 
     await dbSaveUser(newUser);
     await dbWriteMemberMapping(cred.user.uid, newUser.id);
+    let loginNameConflict = false;
     if (newUser.name.trim()) {
-      await dbWriteLoginName(newUser.name, normalizedEmail);
+      const writeResult = await dbWriteLoginName(newUser.name, normalizedEmail);
+      loginNameConflict = writeResult.conflict;
     }
 
-    return newUser;
+    return { user: newUser, loginNameConflict };
   } catch (err) {
     throw new Error(mapFirebaseAuthError(err));
   }
@@ -488,17 +490,20 @@ export async function signOutFirebaseUser(): Promise<void> {
 export async function syncLoginNameAfterProfileUpdate(
   previousUser: UserProfile | undefined,
   updatedUser: UserProfile
-): Promise<void> {
+): Promise<{ loginNameConflict: boolean }> {
   const prevName = previousUser?.name?.trim() || '';
   const nextName = updatedUser.name.trim();
+  const prevEmail = normalizeEmail(previousUser?.email || updatedUser.email);
   const nextEmail = normalizeEmail(updatedUser.email);
 
   if (prevName && prevName.toLowerCase() !== nextName.toLowerCase()) {
-    await dbDeleteLoginName(prevName);
+    await dbDeleteLoginName(prevName, prevEmail);
   }
   if (nextName && nextEmail) {
-    await dbWriteLoginName(nextName, nextEmail);
+    const writeResult = await dbWriteLoginName(nextName, nextEmail);
+    return { loginNameConflict: writeResult.conflict };
   }
+  return { loginNameConflict: false };
 }
 
 /**
@@ -609,17 +614,30 @@ export async function runMemberBatchMigration(
         addedParts.push('members');
       }
       if (missing.missingLoginNameMapping && missing.name && missing.email) {
-        await dbWriteLoginName(missing.name, missing.email);
-        addedParts.push('loginNames');
+        const res = await dbWriteLoginName(missing.name, missing.email);
+        if (res.written) {
+          addedParts.push('loginNames');
+        }
       }
-      backfilledCount += 1;
-      items.push({
-        id: missing.id,
-        name: missing.name,
-        email: missing.email,
-        status: 'backfilled',
-        reason: `${addedParts.join(' & ')} nachgetragen`,
-      });
+      if (addedParts.length > 0) {
+        backfilledCount += 1;
+        items.push({
+          id: missing.id,
+          name: missing.name,
+          email: missing.email,
+          status: 'backfilled',
+          reason: `${addedParts.join(' & ')} nachgetragen`,
+        });
+      } else {
+        skippedCount += 1;
+        items.push({
+          id: missing.id,
+          name: missing.name,
+          email: missing.email,
+          status: 'skipped',
+          reason: 'Name bereits einem anderen Konto zugeordnet',
+        });
+      }
     } catch (err) {
       errorCount += 1;
       items.push({

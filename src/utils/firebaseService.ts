@@ -29,7 +29,12 @@ import {
   Excursion, 
   SentEmail,
   VereinigungEntry,
-  VereinigungSettings
+  VereinigungSettings,
+  SentEmailMigrationPreview,
+  SentEmailMigrationResult,
+  buildCompleteRecipientEmails,
+  doesSentEmailNeedRecipientBackfill,
+  computeSentEmailMigrationPreview,
 } from './clubLogic';
 import {
   OzmForumPost,
@@ -184,8 +189,100 @@ export async function initializeFirestoreData() {
 
 // ================= REAL-TIME SUBSCRIPTIONS & DIRECT SYNC =================
 
+/**
+ * Loads public clubs catalog once from Firestore (allowed even without sign-in)
+ * without writing anything to localStorage. Returns null if empty or unreachable.
+ */
+export async function dbLoadClubsOnce(): Promise<Club[] | null> {
+  try {
+    const snap = await getDocs(collection(db, 'clubs'));
+    if (snap.empty) {
+      return null;
+    }
+    const list: Club[] = [];
+    snap.forEach((docSnap) => {
+      const c = docSnap.data() as Club;
+      const init = INITIAL_CLUBS.find(
+        (i) =>
+          i.id === c.id ||
+          i.name.toLowerCase() === (c.name || '').toLowerCase() ||
+          (i.shortName &&
+            c.shortName &&
+            i.shortName.toLowerCase() === c.shortName.toLowerCase())
+      );
+      list.push({
+        ...c,
+        website: c.website || init?.website,
+      });
+    });
+    return list.length > 0 ? list : null;
+  } catch (err) {
+    console.warn('[Firestore dbLoadClubsOnce Hinweis]:', err);
+    return null;
+  }
+}
+
+function getScopedAuthTokenEmail(fallbackEmail?: string): string {
+  return normalizeEmail(auth.currentUser?.email || fallbackEmail || '');
+}
+
+async function fetchScopedSentEmails(params: {
+  isPraesidium?: boolean;
+  profileId?: string;
+  userEmail?: string;
+}): Promise<SentEmail[]> {
+  if (params.isPraesidium) {
+    const snap = await getDocs(collection(db, 'sentEmails'));
+    const list: SentEmail[] = [];
+    snap.forEach((d) => {
+      const data = d.data() as SentEmail;
+      list.push({ ...data, id: data.id || d.id });
+    });
+    list.sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
+    return list;
+  }
+
+  const profileId = (params.profileId || '').trim();
+  const tokenEmail = getScopedAuthTokenEmail(params.userEmail);
+  const queries: Array<ReturnType<typeof getDocs>> = [];
+
+  if (profileId) {
+    queries.push(
+      getDocs(query(collection(db, 'sentEmails'), where('senderUserId', '==', profileId)))
+    );
+  }
+  if (tokenEmail) {
+    queries.push(
+      getDocs(
+        query(collection(db, 'sentEmails'), where('recipientEmails', 'array-contains', tokenEmail))
+      )
+    );
+  }
+
+  if (queries.length === 0) {
+    return [];
+  }
+
+  const snapshots = await Promise.all(queries);
+  const byId = new Map<string, SentEmail>();
+  for (const snap of snapshots) {
+    snap.forEach((d) => {
+      const data = d.data() as SentEmail;
+      const id = data.id || d.id;
+      byId.set(id, { ...data, id });
+    });
+  }
+
+  const merged = Array.from(byId.values());
+  merged.sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
+  return merged;
+}
+
 export async function syncAllFromFirestore(options?: {
   includeVereinigung?: boolean;
+  isPraesidium?: boolean;
+  profileId?: string;
+  userEmail?: string;
 }): Promise<{
   users: UserProfile[];
   clubs: Club[];
@@ -209,7 +306,7 @@ export async function syncAllFromFirestore(options?: {
       pSnap,
       fSnap,
       eSnap,
-      mSnap,
+      scopedSentEmails,
       vSnap,
       vsSnap,
       ozmPostSnap,
@@ -223,7 +320,11 @@ export async function syncAllFromFirestore(options?: {
       getDocs(collection(db, 'protocols')),
       getDocs(collection(db, 'forumPosts')),
       getDocs(collection(db, 'excursions')),
-      getDocs(collection(db, 'sentEmails')),
+      fetchScopedSentEmails({
+        isPraesidium: options?.isPraesidium,
+        profileId: options?.profileId,
+        userEmail: options?.userEmail,
+      }),
       includeVereinigung ? getDocs(collection(db, 'vereinigungEntries')) : Promise.resolve(null),
       includeVereinigung
         ? getDoc(doc(db, 'vereinigungSettings', 'vereinigung_config'))
@@ -263,9 +364,7 @@ export async function syncAllFromFirestore(options?: {
     eSnap.forEach(d => excursions.push(d.data() as Excursion));
     excursions.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
-    const sentEmails: SentEmail[] = [];
-    mSnap.forEach(d => sentEmails.push(d.data() as SentEmail));
-    sentEmails.sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
+    const sentEmails: SentEmail[] = scopedSentEmails;
 
     const vereinigungEntries: VereinigungEntry[] = [];
     if (vSnap) {
@@ -395,17 +494,103 @@ export function subscribeToExcursions(onUpdate: (excursions: Excursion[]) => voi
   });
 }
 
-export function subscribeToSentEmails(onUpdate: (emails: SentEmail[]) => void) {
-  return onSnapshot(collection(db, 'sentEmails'), (snapshot) => {
-    const list: SentEmail[] = [];
-    snapshot.forEach(docSnap => {
-      list.push(docSnap.data() as SentEmail);
-    });
+export function subscribeToSentEmails(
+  params: {
+    isPraesidium: boolean;
+    profileId?: string;
+    userEmail?: string;
+  },
+  onUpdate: (emails: SentEmail[]) => void
+): () => void {
+  if (params.isPraesidium) {
+    return onSnapshot(
+      collection(db, 'sentEmails'),
+      (snapshot) => {
+        const list: SentEmail[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as SentEmail;
+          list.push({ ...data, id: data.id || docSnap.id });
+        });
+        list.sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
+        onUpdate(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, 'sentEmails');
+      }
+    );
+  }
+
+  const profileId = (params.profileId || '').trim();
+  const tokenEmail = getScopedAuthTokenEmail(params.userEmail);
+  const sentMap = new Map<string, SentEmail>();
+  const receivedMap = new Map<string, SentEmail>();
+
+  const emitMerged = () => {
+    const merged = new Map<string, SentEmail>();
+    sentMap.forEach((val, key) => merged.set(key, val));
+    receivedMap.forEach((val, key) => merged.set(key, val));
+    const list = Array.from(merged.values());
     list.sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
     onUpdate(list);
-  }, (err) => {
-    console.error('[Firestore Emails Snapshot Fehler]:', err);
-  });
+  };
+
+  const unsubscribers: Array<() => void> = [];
+
+  if (profileId) {
+    const sentQ = query(
+      collection(db, 'sentEmails'),
+      where('senderUserId', '==', profileId)
+    );
+    unsubscribers.push(
+      onSnapshot(
+        sentQ,
+        (snapshot) => {
+          sentMap.clear();
+          snapshot.forEach((docSnap) => {
+            const data = docSnap.data() as SentEmail;
+            const id = data.id || docSnap.id;
+            sentMap.set(id, { ...data, id });
+          });
+          emitMerged();
+        },
+        (err) => {
+          handleFirestoreError(err, OperationType.GET, 'sentEmails(sender)');
+        }
+      )
+    );
+  }
+
+  if (tokenEmail) {
+    const inboxQ = query(
+      collection(db, 'sentEmails'),
+      where('recipientEmails', 'array-contains', tokenEmail)
+    );
+    unsubscribers.push(
+      onSnapshot(
+        inboxQ,
+        (snapshot) => {
+          receivedMap.clear();
+          snapshot.forEach((docSnap) => {
+            const data = docSnap.data() as SentEmail;
+            const id = data.id || docSnap.id;
+            receivedMap.set(id, { ...data, id });
+          });
+          emitMerged();
+        },
+        (err) => {
+          handleFirestoreError(err, OperationType.GET, 'sentEmails(recipient)');
+        }
+      )
+    );
+  }
+
+  if (unsubscribers.length === 0) {
+    onUpdate([]);
+  }
+
+  return () => {
+    unsubscribers.forEach((unsub) => unsub());
+  };
 }
 
 export function subscribeToVereinigungEntries(onUpdate: (entries: VereinigungEntry[]) => void) {
@@ -672,25 +857,52 @@ export async function dbGetLoginNameEmail(
   }
 }
 
-export async function dbWriteLoginName(name: string, email: string): Promise<void> {
+export async function dbWriteLoginName(
+  name: string,
+  email: string
+): Promise<{ written: boolean; conflict: boolean }> {
   const key = normalizeLoginNameKey(name);
   const normalizedEmail = normalizeEmail(email);
-  if (!key || !normalizedEmail) return;
+  if (!key || !normalizedEmail) {
+    return { written: false, conflict: false };
+  }
+
   try {
+    const existing = await dbGetLoginNameEmail(name);
+    if (!existing.permissionDenied && existing.email && existing.email !== normalizedEmail) {
+      return { written: false, conflict: true };
+    }
+
     await setDoc(doc(db, 'loginNames', key), { email: normalizedEmail });
+    return { written: true, conflict: false };
   } catch (err) {
     if (isPermissionDeniedError(err)) {
-      console.warn('[Auth] Schreibzugriff auf loginNames wartet auf Firestore-Regeln (Schritt 2).');
-      return;
+      return { written: false, conflict: true };
     }
     handleFirestoreError(err, OperationType.WRITE, `loginNames/${key}`);
+    return { written: false, conflict: false };
   }
 }
 
-export async function dbDeleteLoginName(name: string): Promise<void> {
+export async function dbDeleteLoginName(
+  name: string,
+  expectedOwnerEmail?: string
+): Promise<void> {
   const key = normalizeLoginNameKey(name);
   if (!key) return;
   try {
+    if (expectedOwnerEmail) {
+      const normalizedExpected = normalizeEmail(expectedOwnerEmail);
+      const existing = await dbGetLoginNameEmail(name);
+      if (
+        !existing.permissionDenied &&
+        existing.email &&
+        normalizedExpected &&
+        existing.email !== normalizedExpected
+      ) {
+        return;
+      }
+    }
     await deleteDoc(doc(db, 'loginNames', key));
   } catch (err) {
     if (isPermissionDeniedError(err)) return;
@@ -735,16 +947,19 @@ export async function dbGetAuthMappingSnapshot(): Promise<ExistingAuthMappingSna
 
 /**
  * Ensures both members/{authUid} and loginNames/{lowercaseName} exist and match
- * for a signed-in member. Creates any missing or outdated entry cleanly.
+ * for a signed-in member. Never overwrites a loginNames entry belonging to another email.
  */
 export async function dbEnsureMemberAndLoginMappings(params: {
   authUid: string;
   profile: Pick<UserProfile, 'id' | 'name' | 'email'>;
   fallbackEmail?: string | null;
-}): Promise<void> {
+}): Promise<{ loginNameConflict: boolean }> {
   const { authUid, profile, fallbackEmail } = params;
-  if (!authUid || !profile?.id) return;
+  if (!authUid || !profile?.id) {
+    return { loginNameConflict: false };
+  }
 
+  let loginNameConflict = false;
   const tasks: Promise<void>[] = [];
 
   const existingMemberProfileId = await dbGetMemberMapping(authUid);
@@ -756,19 +971,29 @@ export async function dbEnsureMemberAndLoginMappings(params: {
   const trimmedName = (profile.name || '').trim();
   if (trimmedName && isValidEmail(targetEmail)) {
     const existingLogin = await dbGetLoginNameEmail(trimmedName);
-    if (!existingLogin.permissionDenied && existingLogin.email !== targetEmail) {
-      tasks.push(dbWriteLoginName(trimmedName, targetEmail));
+    if (!existingLogin.permissionDenied) {
+      if (existingLogin.email && existingLogin.email !== targetEmail) {
+        loginNameConflict = true;
+      } else if (!existingLogin.email) {
+        tasks.push(
+          dbWriteLoginName(trimmedName, targetEmail).then((res) => {
+            if (res.conflict) loginNameConflict = true;
+          })
+        );
+      }
     }
   }
 
   if (tasks.length > 0) {
     await Promise.all(tasks);
   }
+
+  return { loginNameConflict };
 }
 
 /**
  * Links a Firebase Auth UID to a Firestore user profile, writes members/{uid} and
- * loginNames/{lowercaseName}, and removes any legacy plaintext password field.
+ * loginNames/{lowercaseName} (when not colliding), and removes any legacy plaintext password field.
  */
 export async function dbLinkUserAuthAndCleanupLegacy(params: {
   profileId: string;
@@ -791,7 +1016,7 @@ export async function dbLinkUserAuthAndCleanupLegacy(params: {
 
   await Promise.all([
     dbWriteMemberMapping(authUid, profileId),
-    name ? dbWriteLoginName(name, normalizedEmail) : Promise.resolve(),
+    name ? dbWriteLoginName(name, normalizedEmail).then(() => {}) : Promise.resolve(),
   ]);
 
   return dbGetUserById(profileId);
@@ -1176,7 +1401,21 @@ export async function dbDeleteExcursion(excId: string): Promise<void> {
 
 export async function dbSaveSentEmail(email: SentEmail): Promise<void> {
   try {
-    const clean = sanitizeForFirestore(email);
+    const seen = new Set<string>();
+    const normalizedRecipients: string[] = [];
+    for (const entry of email.recipientEmails || []) {
+      const cleaned = normalizeEmail(entry || '');
+      if (cleaned && isValidEmail(cleaned) && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        normalizedRecipients.push(cleaned);
+        if (normalizedRecipients.length >= 500) break;
+      }
+    }
+    const clean = sanitizeForFirestore({
+      ...email,
+      fromEmail: normalizeEmail(email.fromEmail || ''),
+      recipientEmails: normalizedRecipients,
+    });
     await setDoc(doc(db, 'sentEmails', email.id), clean, { merge: true });
   } catch (err) {
     console.error('[Firestore dbSaveSentEmail Fehler]:', err);
@@ -1189,6 +1428,71 @@ export async function dbDeleteSentEmail(emailId: string): Promise<void> {
   } catch (err) {
     console.error('[Firestore dbDeleteSentEmail Fehler]:', err);
   }
+}
+
+// ================= ONE-TIME IDEMPOTENT SENT EMAIL RECIPIENT BACKFILL =================
+
+export async function getSentEmailMigrationPreviewStats(
+  users: UserProfile[],
+  clubs: Club[]
+): Promise<SentEmailMigrationPreview> {
+  const snap = await getDocs(collection(db, 'sentEmails'));
+  const emails: SentEmail[] = [];
+  snap.forEach((d) => {
+    const data = d.data() as SentEmail;
+    emails.push({ ...data, id: data.id || d.id });
+  });
+  return computeSentEmailMigrationPreview(emails, users, clubs);
+}
+
+export async function runSentEmailRecipientMigration(
+  users: UserProfile[],
+  clubs: Club[],
+  onProgress?: (current: number, total: number, label: string) => void
+): Promise<SentEmailMigrationResult> {
+  const snap = await getDocs(collection(db, 'sentEmails'));
+  const emails: SentEmail[] = [];
+  snap.forEach((d) => {
+    const data = d.data() as SentEmail;
+    emails.push({ ...data, id: data.id || d.id });
+  });
+
+  const pending = emails.filter((e) => doesSentEmailNeedRecipientBackfill(e, users, clubs));
+  let updatedCount = 0;
+  let skippedCount = 0;
+  const errors: SentEmailMigrationResult['errors'] = [];
+
+  for (let idx = 0; idx < pending.length; idx++) {
+    const mail = pending[idx];
+    onProgress?.(idx + 1, pending.length, mail.subject || mail.id);
+
+    try {
+      const completeRecipients = buildCompleteRecipientEmails(mail, users, clubs);
+      const updatedDoc = sanitizeForFirestore({
+        ...mail,
+        id: mail.id,
+        recipientEmails: completeRecipients,
+      });
+      await setDoc(doc(db, 'sentEmails', mail.id), updatedDoc);
+      updatedCount += 1;
+    } catch (err) {
+      errors.push({
+        id: mail.id,
+        subject: mail.subject || mail.id,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  const previewAfter = await getSentEmailMigrationPreviewStats(users, clubs);
+  return {
+    totalChecked: emails.length,
+    updatedCount,
+    skippedCount,
+    errorCount: errors.length,
+    errors,
+    previewAfter,
+  };
 }
 
 export async function dbGetVereinigungAttachmentData(

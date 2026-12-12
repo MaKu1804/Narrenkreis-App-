@@ -178,14 +178,22 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   const resolution = resolveRecipients(recipientType, targetId, users, clubs);
 
   // Profile-isolated emails: Each profile has its own postbox!
-  const userSentEmails = sentEmails.filter(m => 
-    m.senderUserId === currentUser.id || (!m.senderUserId && m.fromEmail === currentUser.email)
+  const currentNormEmail = (currentUser.email || '').trim().toLowerCase();
+  const userSentEmails = sentEmails.filter(m =>
+    m.senderUserId === currentUser.id ||
+    (!m.senderUserId && Boolean(currentNormEmail) && (m.fromEmail || '').trim().toLowerCase() === currentNormEmail)
   );
 
   const userInboxEmails = sentEmails.filter(m => {
-    const isSender = m.senderUserId === currentUser.id || (!m.senderUserId && m.fromEmail === currentUser.email);
+    const isSender =
+      m.senderUserId === currentUser.id ||
+      (!m.senderUserId && Boolean(currentNormEmail) && (m.fromEmail || '').trim().toLowerCase() === currentNormEmail);
     if (isSender) return false;
-    if (m.recipientEmails && m.recipientEmails.includes(currentUser.email)) return true;
+    if (
+      Array.isArray(m.recipientEmails) &&
+      Boolean(currentNormEmail) &&
+      m.recipientEmails.some(e => typeof e === 'string' && e.trim().toLowerCase() === currentNormEmail)
+    ) return true;
     if (m.recipientType === 'club' && m.targetId === currentUser.clubId) return true;
     if (m.recipientType === 'all') return true;
     if (m.recipientType === 'verteiler_praesident' && currentUser.isPraesident) return true;
@@ -770,7 +778,17 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <span className="text-[10px] font-semibold text-red-800 bg-red-50 px-2 py-0.5 rounded border border-red-100">
-                        {mail.recipientType === 'all' ? 'Rundmail an alle' : mail.recipientType === 'club' ? 'Vereinsmail' : 'Einzelperson'}
+                        {mail.recipientType === 'all'
+                          ? 'Rundmail an alle'
+                          : mail.recipientType === 'club'
+                            ? 'Vereinsmail'
+                            : mail.recipientType === 'multiple'
+                              ? 'Mehrfachauswahl'
+                              : mail.recipientType === 'verteiler_praesident'
+                                ? 'Verteiler Präsidenten'
+                                : mail.recipientType === 'verteiler_zugmarschall'
+                                  ? 'Verteiler Zugmarschälle'
+                                  : 'Einzelperson'}
                       </span>
                       <h4 className="font-bold text-slate-900 mt-1 leading-snug">
                         {mail.subject}

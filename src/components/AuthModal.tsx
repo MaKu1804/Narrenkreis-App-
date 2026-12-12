@@ -16,6 +16,7 @@ import {
 import { UserProfile, Club, validateProfile } from '../utils/clubLogic';
 import {
   MIN_NEW_PASSWORD_LENGTH,
+  DUPLICATE_LOGIN_NAME_MESSAGE,
   validateLoginPassword,
   validateNewPassword,
 } from '../utils/authLogic';
@@ -42,7 +43,7 @@ interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLogin: (user: UserProfile) => void;
-  onRegister: (newUser: UserProfile) => void;
+  onRegister: (newUser: UserProfile, meta?: { duplicateLoginName?: boolean }) => void;
   clubs: Club[];
   onOpenLegal: (tab: 'impressum' | 'datenschutz') => void;
   isLandingPage?: boolean;
@@ -99,6 +100,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [consentTerms, setConsentTerms] = useState(false);
   const [registerErrors, setRegisterErrors] = useState<string[]>([]);
   const [registerSuccess, setRegisterSuccess] = useState(false);
+  const [registerLoginNameNotice, setRegisterLoginNameNotice] = useState<string | null>(null);
 
   // Forgot Password (Firebase sendPasswordResetEmail)
   const [forgotIdentifier, setForgotIdentifier] = useState('');
@@ -284,7 +286,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         .toUpperCase()
         .slice(0, 2);
 
-      const createdUser = await registerMemberWithAuth({
+      const { user: createdUser, loginNameConflict } = await registerMemberWithAuth({
         profile: {
           name: name.trim(),
           email: email.trim().toLowerCase(),
@@ -302,8 +304,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       setPassword('');
       setConfirmPassword('');
+      setRegisterLoginNameNotice(loginNameConflict ? DUPLICATE_LOGIN_NAME_MESSAGE : null);
       setRegisterSuccess(true);
-      onRegister(createdUser);
+      onRegister(createdUser, { duplicateLoginName: loginNameConflict });
       setTimeout(() => {
         onClose();
       }, 600);
@@ -951,9 +954,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
 
             {registerSuccess ? (
-              <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2">
-                <Check className="w-5 h-5 text-emerald-600 shrink-0" />
-                <span>Konto erfolgreich erstellt! Du wirst angemeldet...</span>
+              <div className="space-y-3">
+                <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2">
+                  <Check className="w-5 h-5 text-emerald-600 shrink-0" />
+                  <span>Konto erfolgreich erstellt! Du wirst angemeldet...</span>
+                </div>
+                {registerLoginNameNotice && (
+                  <div className="p-3.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl text-xs flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <span>{registerLoginNameNotice}</span>
+                  </div>
+                )}
               </div>
             ) : (
               <>

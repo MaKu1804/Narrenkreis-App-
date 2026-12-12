@@ -234,7 +234,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
       const key = cleaned.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
-        list.push(cleaned);
+        list.push(key);
       }
     };
     vereinigungManagers.forEach((u) => addEmail(u.email));

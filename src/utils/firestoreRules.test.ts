@@ -24,16 +24,32 @@ function extractMatchBlock(source: string, matchHeader: string): string {
   throw new Error(`Unclosed block for "${matchHeader}"`);
 }
 
-test('firestore.rules enforces global default-deny and zero open reads/writes', () => {
+test('firestore.rules enforces global default-deny and zero unapproved open reads/writes', () => {
   assert.match(rulesText, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/);
-  assert.equal(/\ballow\s+(read|write|get|list|create|update|delete)\s*:\s*if\s+true\b/.test(rulesText), false);
+  const clubsBlock = extractMatchBlock(rulesText, 'match /clubs/{clubId}');
+  const rulesWithoutClubsPublicRead = rulesText.replace(
+    clubsBlock,
+    clubsBlock.replace('allow read: if true;', 'allow read: if isMember();')
+  );
+  assert.equal(
+    /\ballow\s+(read|write|get|list|create|update|delete)\s*:\s*if\s+true\b/.test(
+      rulesWithoutClubsPublicRead
+    ),
+    false
+  );
 });
 
-test('loginNames allows single-doc get only and restricts list to Praesidium', () => {
+test('loginNames allows single-doc get only, prevents overwrite, and uses token email only', () => {
   const block = extractMatchBlock(rulesText, 'match /loginNames/{nameKey}');
   assert.match(block, /allow get: if isLoginNameKey\(nameKey\);/);
   assert.match(block, /allow list: if isPraesidium\(\);/);
+  assert.match(block, /allow create:/);
+  assert.match(block, /!exists\(\/databases\/\$\(database\)\/documents\/loginNames\/\$\(nameKey\)\)/);
+  assert.match(block, /allow update:/);
+  assert.match(block, /authTokenEmailMatches\(existing\(\)\.email\)/);
+  assert.match(block, /authTokenEmailMatches\(incoming\(\)\.email\)/);
   assert.equal(/\ballow read\b/.test(block), false);
+  assert.equal(/myProfile\(\)\.email/.test(rulesText), false);
 });
 
 test('isMember and isPraesidium resolve via members/{request.auth.uid}.profileId -> users/{profileId}', () => {
@@ -42,11 +58,15 @@ test('isMember and isPraesidium resolve via members/{request.auth.uid}.profileId
   assert.match(rulesText, /myProfile\(\)\.praesidiumRole in \[/);
 });
 
-test('users collection bans password field, restricts foreign edits to Praesidium, and locks roles/authUid on self-edit', () => {
+test('users collection bans password field, validates token email on create, and locks roles/flags/email/authUid on self-edit', () => {
   const block = extractMatchBlock(rulesText, 'match /users/{userId}');
   assert.match(block, /noPasswordField\(incoming\(\)\)/);
+  assert.match(block, /authTokenEmailMatches\(incoming\(\)\.email\)/);
+  assert.match(block, /incoming\(\)\.email\.lower\(\) == existing\(\)\.email\.lower\(\)/);
   assert.match(block, /isRoleUnchanged\('praesidiumRole'\)/);
   assert.match(block, /isRoleUnchanged\('vereinigungRole'\)/);
+  assert.match(block, /isBoolFlagUnchanged\('isPraesident'\)/);
+  assert.match(block, /isBoolFlagUnchanged\('isZugmarschall'\)/);
   assert.match(block, /incoming\(\)\.authUid == existing\(\)\.authUid/);
   assert.match(block, /allow delete: if isPraesidium\(\)/);
 });
@@ -57,11 +77,20 @@ test('members/{authUid} creation verifies linked users profile has matching auth
   assert.match(block, /get\(\/databases\/\$\(database\)\/documents\/users\/\$\(incoming\(\)\.profileId\)\)\.data\.authUid == request\.auth\.uid/);
 });
 
-test('clubs mutations require Praesidium and reads require isMember', () => {
+test('clubs allows public read for registration while mutations require Praesidium', () => {
   const block = extractMatchBlock(rulesText, 'match /clubs/{clubId}');
-  assert.match(block, /allow read: if isMember\(\);/);
+  assert.match(block, /allow read: if true;/);
   assert.match(block, /allow create, update: if isPraesidium\(\)/);
   assert.match(block, /allow delete: if isPraesidium\(\)/);
+});
+
+test('sentEmails scopes read and delete to sender, token email recipient, or Praesidium', () => {
+  const block = extractMatchBlock(rulesText, 'match /sentEmails/{emailId}');
+  assert.equal(/allow read:\s*if\s*isMember\(\)/.test(block), false);
+  assert.match(block, /existing\(\)\.senderUserId == myProfileId\(\)/);
+  assert.match(block, /request\.auth\.token\.email in existing\(\)\.recipientEmails/);
+  assert.match(block, /isPraesidium\(\)/);
+  assert.equal(/myProfile\(\)\.email/.test(block), false);
 });
 
 test('forumPosts, ozmForumPosts, excursions, and protocols enforce author ownership and scoped member interactions', () => {
