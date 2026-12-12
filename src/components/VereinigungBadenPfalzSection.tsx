@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Newspaper,
   FileEdit,
@@ -27,6 +27,7 @@ import {
   Copy,
   Flag,
   MessageCircle,
+  Loader2,
 } from 'lucide-react';
 import {
   AenderungStatus,
@@ -41,8 +42,15 @@ import {
   isPraesidiumMember,
   isVereinigungNewsManager,
 } from '../utils/clubLogic';
+import { triggerDataUrlDownload } from '../utils/mediaUpload';
+import { dbGetVereinigungAttachmentData } from '../utils/firebaseService';
+import { validateUploadFileSize } from '../utils/fileStorageLogic';
 import { ClubLogo, MemberClubLogos } from './ClubLogo';
-import { ProtocolReaderModal } from './ProtocolReaderModal';
+const ProtocolReaderModal = React.lazy(() =>
+  import('./ProtocolReaderModal').then((m) => ({
+    default: m.ProtocolReaderModal,
+  }))
+);
 
 export type VereinigungSubTab = 'news' | 'aenderungsmitteilung';
 
@@ -54,7 +62,7 @@ interface VereinigungBadenPfalzSectionProps {
   additionalNotificationEmails?: string[];
   activeSubTab: VereinigungSubTab;
   onSubTabChange: (tab: VereinigungSubTab) => void;
-  onSaveEntry: (entry: VereinigungEntry) => void;
+  onSaveEntry: (entry: VereinigungEntry) => Promise<void> | void;
   onDeleteEntry: (entryId: string) => void;
   onAddComment?: (entryId: string, content: string) => void;
   onDeleteComment?: (entryId: string, commentId: string) => void;
@@ -85,8 +93,6 @@ const OFFICE_ROLE_OPTIONS = [
 ] as const;
 
 const STATUS_OPTIONS: AenderungStatus[] = ['Entwurf', 'Gemeldet', 'Bestätigt'];
-
-const MAX_NEWS_ATTACHMENT_BYTES = 700 * 1024; // 700 KB (~950 KB Base64, sicher unter Firestore 1 MiB Limit)
 
 function getSafeHref(rawUrl?: string): string | null {
   if (!rawUrl) return null;
@@ -143,12 +149,16 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
   const [formCategory, setFormCategory] = useState<string>(NEWS_CATEGORIES[0]);
   const [formLinkUrl, setFormLinkUrl] = useState('');
   const [formContent, setFormContent] = useState('');
+  const [formAttachmentFileId, setFormAttachmentFileId] = useState<string | undefined>(undefined);
   const [formAttachmentName, setFormAttachmentName] = useState<string | undefined>(undefined);
   const [formAttachmentSize, setFormAttachmentSize] = useState<number | undefined>(undefined);
   const [formAttachmentType, setFormAttachmentType] = useState<string | undefined>(undefined);
   const [formAttachmentData, setFormAttachmentData] = useState<string | undefined>(undefined);
+  const [formAttachmentChunkCount, setFormAttachmentChunkCount] = useState<number | undefined>(undefined);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [isSavingNews, setIsSavingNews] = useState(false);
+  const [loadingAttachmentActionId, setLoadingAttachmentActionId] = useState<string | null>(null);
 
   // Full-screen direct document reader for News attachments
   const [readerProtocol, setReaderProtocol] = useState<MeetingProtocol | null>(null);
@@ -294,10 +304,12 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
     setFormCategory(NEWS_CATEGORIES[0]);
     setFormLinkUrl('');
     setFormContent('');
+    setFormAttachmentFileId(undefined);
     setFormAttachmentName(undefined);
     setFormAttachmentSize(undefined);
     setFormAttachmentType(undefined);
     setFormAttachmentData(undefined);
+    setFormAttachmentChunkCount(undefined);
     setAttachmentError(null);
     setIsDraggingFile(false);
   };
@@ -317,10 +329,12 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
     setFormCategory(entry.category || NEWS_CATEGORIES[0]);
     setFormLinkUrl(entry.linkUrl || '');
     setFormContent(entry.content);
+    setFormAttachmentFileId(entry.fileId);
     setFormAttachmentName(entry.attachmentName);
     setFormAttachmentSize(entry.attachmentSize);
     setFormAttachmentType(entry.attachmentType);
     setFormAttachmentData(entry.attachmentData);
+    setFormAttachmentChunkCount(entry.attachmentChunkCount);
     setAttachmentError(null);
     setIsDraggingFile(false);
     onOpenCreate();
@@ -341,10 +355,9 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
 
   const handleProcessAttachedFile = (file: File) => {
     setAttachmentError(null);
-    if (file.size > MAX_NEWS_ATTACHMENT_BYTES) {
-      setAttachmentError(
-        `Die Datei „${file.name}“ ist ${formatFileSize(file.size)} groß. Maximal erlaubt sind 700 KB für die Cloud-Speicherung.`
-      );
+    const sizeCheck = validateUploadFileSize(file.size);
+    if (!sizeCheck.valid) {
+      setAttachmentError(sizeCheck.error || 'Die Datei überschreitet das Limit von 10 MB.');
       return;
     }
 
@@ -355,6 +368,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
         setFormAttachmentSize(file.size);
         setFormAttachmentType(file.type || 'application/octet-stream');
         setFormAttachmentData(reader.result);
+        setFormAttachmentChunkCount(undefined);
       }
     };
     reader.onerror = () => {
@@ -374,16 +388,18 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
   };
 
   const handleClearAttachment = () => {
+    setFormAttachmentFileId(undefined);
     setFormAttachmentName(undefined);
     setFormAttachmentSize(undefined);
     setFormAttachmentType(undefined);
     setFormAttachmentData(undefined);
+    setFormAttachmentChunkCount(undefined);
     setAttachmentError(null);
   };
 
-  const handleSubmitNewsForm = (e: React.FormEvent) => {
+  const handleSubmitNewsForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canManageNews) return;
+    if (!canManageNews || isSavingNews) return;
 
     const title = formTitle.trim().slice(0, 200);
     const content = formContent.trim().slice(0, 5000);
@@ -398,6 +414,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
       date: formDate || nowIso.split('T')[0],
       category: formCategory.trim().slice(0, 80) || undefined,
       linkUrl: formLinkUrl.trim().slice(0, 500) || undefined,
+      fileId: formAttachmentName ? formAttachmentFileId : undefined,
       attachmentName: formAttachmentName,
       attachmentSize: formAttachmentSize,
       attachmentType: formAttachmentType,
@@ -409,8 +426,15 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
       updatedAt: nowIso,
     };
 
-    onSaveEntry(entry);
-    handleCloseForm();
+    setIsSavingNews(true);
+    try {
+      await onSaveEntry(entry);
+      handleCloseForm();
+    } catch {
+      setAttachmentError('Eintrag konnte nicht gespeichert werden. Bitte erneut versuchen.');
+    } finally {
+      setIsSavingNews(false);
+    }
   };
 
   const handleSubmitEntryComment = (entryId: string) => {
@@ -430,8 +454,24 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
     });
   };
 
-  const handleOpenAttachmentReader = (entry: VereinigungEntry) => {
-    if (!entry.attachmentData || !entry.attachmentName) return;
+  const resolveEntryAttachmentData = async (entry: VereinigungEntry): Promise<string | null> => {
+    if (entry.attachmentData) return entry.attachmentData;
+    return await dbGetVereinigungAttachmentData(entry.id, entry.fileId);
+  };
+
+  const handleOpenAttachmentReader = async (entry: VereinigungEntry) => {
+    if (!entry.attachmentName) return;
+    let resolvedData = entry.attachmentData;
+    if (!resolvedData) {
+      setLoadingAttachmentActionId(`read:${entry.id}`);
+      try {
+        resolvedData = (await resolveEntryAttachmentData(entry)) || undefined;
+      } finally {
+        setLoadingAttachmentActionId(null);
+      }
+    }
+    if (!resolvedData) return;
+
     setReaderProtocol({
       id: entry.id,
       title: entry.title,
@@ -441,11 +481,27 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
       fileName: entry.attachmentName,
       fileSize: entry.attachmentSize || 0,
       fileType: entry.attachmentType || '',
-      fileData: entry.attachmentData,
+      fileData: resolvedData,
       uploadedByUserId: entry.authorId,
       uploadedByUserName: entry.authorName,
       uploadedAt: entry.createdAt,
     });
+  };
+
+  const handleDownloadAttachment = async (entry: VereinigungEntry) => {
+    if (!entry.attachmentName) return;
+    setLoadingAttachmentActionId(`dl:${entry.id}`);
+    try {
+      const resolvedData = await resolveEntryAttachmentData(entry);
+      if (!resolvedData) return;
+      triggerDataUrlDownload(
+        resolvedData,
+        entry.attachmentName,
+        entry.attachmentType || 'application/octet-stream'
+      );
+    } finally {
+      setLoadingAttachmentActionId(null);
+    }
   };
 
   const triggerMailtoLaunch = (mailtoUrl: string) => {
@@ -533,7 +589,9 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
       updatedAt: nowIso,
     };
 
-    onSaveEntry(newEntry);
+    if (canManageNews) {
+      onSaveEntry(newEntry);
+    }
 
     const mailSubject = `Änderungsmitteilung Vereinigung Baden-Pfalz: ${resolvedOffice} (${clubLabel})`;
     const mailBody = [
@@ -733,7 +791,9 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
                           <strong className="font-mono">
                             {dispatchConfirmation.recipients.join(', ')}
                           </strong>{' '}
-                          gesendet und im Änderungsregister erfasst.
+                          {canManageNews
+                            ? 'gesendet und im Änderungsregister erfasst.'
+                            : 'gesendet.'}
                         </>
                       ) : (
                         <>
@@ -1136,13 +1196,21 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
             <div className="space-y-1">
               <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
                 {activeSubTab === 'news'
-                  ? 'Noch keine Verbands-News eingetragen'
-                  : 'Noch keine Änderungsmitteilungen vorhanden'}
+                  ? canManageNews
+                    ? 'Noch keine Verbands-News eingetragen'
+                    : 'Bereich für Präsidium & Vereinigungs-Vertretung'
+                  : canManageNews
+                    ? 'Noch keine Änderungsmitteilungen vorhanden'
+                    : 'Änderungsmitteilungen per E-Mail melden'}
               </h4>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
                 {activeSubTab === 'news'
-                  ? 'Hier erscheinen aktuelle Rundschreiben, News und angehängte Dokumente der Vereinigung Badisch-Pfälzischer Karnevalvereine e.V.'
-                  : 'Nutze das Formular oben, um Neubesetzungen von Vereinsämtern direkt an die Vereinigung zu melden.'}
+                  ? canManageNews
+                    ? 'Hier erscheinen aktuelle Rundschreiben, News und angehängte Dokumente der Vereinigung Badisch-Pfälzischer Karnevalvereine e.V.'
+                    : 'Verbands-Einträge und -Einstellungen sind für das Präsidium und die Vereinigungs-Vertretungen reserviert. Über den Reiter „Änderungsmitteilung“ kannst du Ämterwechsel direkt per E-Mail melden.'
+                  : canManageNews
+                    ? 'Nutze das Formular oben, um Neubesetzungen von Vereinsämtern direkt an die Vereinigung zu melden.'
+                    : 'Nutze das Formular oben, um Neubesetzungen von Vereinsämtern per E-Mail an die Beauftragten der Vereinigung zu senden.'}
               </p>
             </div>
             {activeSubTab === 'news' && canManageNews && (
@@ -1347,7 +1415,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
                 )}
 
                 {/* News Drag & Drop File Attachment Card */}
-                {entry.attachmentData && entry.attachmentName && (
+                {(entry.fileId || entry.attachmentData || (entry.attachmentChunkCount || 0) > 0) && entry.attachmentName && (
                   <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div className="w-8 h-8 rounded-lg bg-amber-200/80 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 flex items-center justify-center shrink-0">
@@ -1366,20 +1434,30 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleOpenAttachmentReader(entry)}
-                        className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-amber-400 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
+                        disabled={loadingAttachmentActionId !== null}
+                        onClick={() => void handleOpenAttachmentReader(entry)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-amber-400 disabled:opacity-60 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
                       >
-                        <BookOpen className="w-3.5 h-3.5" />
+                        {loadingAttachmentActionId === `read:${entry.id}` ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <BookOpen className="w-3.5 h-3.5" />
+                        )}
                         <span>Direkt lesen</span>
                       </button>
-                      <a
-                        href={entry.attachmentData}
-                        download={entry.attachmentName}
-                        className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                      <button
+                        type="button"
+                        disabled={loadingAttachmentActionId !== null}
+                        onClick={() => void handleDownloadAttachment(entry)}
+                        className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
-                        <Download className="w-3.5 h-3.5" />
+                        {loadingAttachmentActionId === `dl:${entry.id}` ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
                         <span>Download</span>
-                      </a>
+                      </button>
                     </div>
                   </div>
                 )}
@@ -1675,7 +1753,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
                       Datei hierher ziehen (Drag & Drop) oder klicken
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Unterstützt Word (.docx, .doc), PDF, Textdateien und Bilder (max. 700 KB)
+                      Unterstützt Word (.docx, .doc), PDF, Textdateien und Bilder (max. 10 MB)
                     </span>
                   </label>
                 </div>
@@ -1686,7 +1764,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
                   </p>
                 )}
 
-                {formAttachmentName && formAttachmentData && (
+                {formAttachmentName && (formAttachmentFileId || formAttachmentData || (formAttachmentChunkCount || 0) > 0) && (
                   <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <FileText className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
@@ -1728,16 +1806,28 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
                 <button
                   type="button"
                   onClick={handleCloseForm}
+                  disabled={isSavingNews}
                   className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
                 >
                   Abbrechen
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 text-xs font-bold text-slate-900 bg-amber-300 hover:bg-amber-400 rounded-lg shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                  disabled={isSavingNews}
+                  className="px-5 py-2 text-xs font-bold text-slate-900 bg-amber-300 hover:bg-amber-400 disabled:opacity-60 rounded-lg shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>{editingEntry ? 'Änderungen speichern' : 'News veröffentlichen'}</span>
+                  {isSavingNews ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Plus className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isSavingNews
+                      ? 'Wird gespeichert...'
+                      : editingEntry
+                      ? 'Änderungen speichern'
+                      : 'News veröffentlichen'}
+                  </span>
                 </button>
               </div>
             </form>
@@ -1796,10 +1886,12 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
 
       {/* Direct Full-Screen Document Reader for News Attachments (.docx / .pdf / txt / image) */}
       {readerProtocol && (
-        <ProtocolReaderModal
-          protocol={readerProtocol}
-          onClose={() => setReaderProtocol(null)}
-        />
+        <Suspense fallback={null}>
+          <ProtocolReaderModal
+            protocol={readerProtocol}
+            onClose={() => setReaderProtocol(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

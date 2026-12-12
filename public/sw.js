@@ -1,5 +1,5 @@
 // Narrenkreis Bruchsal PWA Service Worker
-const CACHE_NAME = 'narrenkreis-bruchsal-v6';
+const CACHE_NAME = 'narrenkreis-bruchsal-v7';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/icon.svg',
@@ -7,7 +7,9 @@ const STATIC_ASSETS = [
   '/apple-touch-icon.png',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
-  '/assets/aistudio/Screenshot_20261021-104615_ee27e84a.png'
+  '/assets/narrenkreis_logo.png',
+  '/assets/narrenkreis_wappen_wasserzeichen.png',
+  '/assets/vereinigung_baden_pfalz_logo.jpg'
 ];
 
 self.addEventListener('install', (event) => {

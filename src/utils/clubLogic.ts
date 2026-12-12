@@ -80,7 +80,7 @@ export const PRAESIDIUM_ROLES: PraesidiumRole[] = [
   'Narrenkreis Schriftführerin'
 ];
 
-export const VEREINIGUNG_LOGO_URL = '/assets/aistudio/Screenshot_20261122-144216_2_99ba3510.jpg';
+export const VEREINIGUNG_LOGO_URL = '/assets/vereinigung_baden_pfalz_logo.jpg';
 export const VEREINIGUNG_CLUB_ID = 'vereinigung-baden-pfalz';
 
 export function isVereinigungExcursion(exc?: { organizerClubId?: string } | null): boolean {
@@ -114,7 +114,7 @@ export interface UserProfile {
   avatar: string;
   bio?: string;
   joinedDate: string;
-  password?: string; // Passwort für Login & Registrierung
+  authUid?: string; // Verknüpfung zur Firebase Authentication UID
   hasAcceptedTerms?: boolean; // Impressum & Datenschutz zugestimmt
   termsAcceptedDate?: string;
 }
@@ -218,10 +218,12 @@ export interface MeetingProtocol {
   date: string; // YYYY-MM-DD
   meetingType: 'Narrenkreissitzung' | 'Jahreshauptversammlung';
   description?: string;
+  fileId?: string; // Referenz auf files/{fileId}
   fileName: string;
   fileSize: number; // in bytes
   fileType: string;
-  fileData: string; // Base64 data URI for download
+  fileData?: string; // Transient beim Upload oder Altbestand vor Migration
+  chunkCount?: number; // Altbestand vor Migration in files/{fileId}
   uploadedByUserId: string;
   uploadedByUserName: string;
   uploadedAt: string; // ISO timestamp
@@ -265,11 +267,13 @@ export interface VereinigungEntry {
   clubName?: string;
   status?: AenderungStatus;
   linkUrl?: string;
-  // Optionaler Datei-Anhang für News (z.B. Word, PDF per Drag & Drop)
+  // Optionaler Datei-Anhang für News (z.B. Word, PDF per Drag & Drop -> in files/{fileId} ausgelagert)
+  fileId?: string;
   attachmentName?: string;
   attachmentSize?: number;
   attachmentType?: string;
-  attachmentData?: string;
+  attachmentData?: string; // Nur transient beim Upload; wird nicht im Haupteintrag gespeichert
+  attachmentChunkCount?: number; // Altbestand vor Migration in files/{fileId}
   // Strukturierte Felder für Änderungsmitteilungen (Ämterneubesetzung)
   officeRole?: string;
   newHolderName?: string;

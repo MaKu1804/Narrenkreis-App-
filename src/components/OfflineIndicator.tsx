@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { WifiOff, Wifi, RefreshCw, X } from 'lucide-react';
 
 interface OfflineIndicatorProps {
@@ -9,22 +9,32 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({ onSyncNow })
   const [isOffline, setIsOffline] = useState<boolean>(() => !navigator.onLine);
   const [showReconnected, setShowReconnected] = useState(false);
   const [isDismissed, setIsDismissed] = useState(false);
+  const reconnectedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    const clearReconnectTimer = () => {
+      if (reconnectedTimerRef.current !== null) {
+        window.clearTimeout(reconnectedTimerRef.current);
+        reconnectedTimerRef.current = null;
+      }
+    };
+
     const handleOnline = () => {
+      clearReconnectTimer();
       setIsOffline(false);
       setIsDismissed(false);
       setShowReconnected(true);
-      const timer = setTimeout(() => {
+      reconnectedTimerRef.current = window.setTimeout(() => {
         setShowReconnected(false);
+        reconnectedTimerRef.current = null;
       }, 4000);
       if (onSyncNow) {
         onSyncNow();
       }
-      return () => clearTimeout(timer);
     };
 
     const handleOffline = () => {
+      clearReconnectTimer();
       setIsOffline(true);
       setIsDismissed(false);
       setShowReconnected(false);
@@ -34,6 +44,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({ onSyncNow })
     window.addEventListener('offline', handleOffline);
 
     return () => {
+      clearReconnectTimer();
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };

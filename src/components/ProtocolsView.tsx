@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { Suspense, useState, useRef } from 'react';
 import { 
   FileText, 
   UploadCloud, 
@@ -17,17 +17,24 @@ import {
   Loader2
 } from 'lucide-react';
 import { MeetingProtocol, UserProfile, isPraesidiumMember } from '../utils/clubLogic';
-import { ProtocolReaderModal } from './ProtocolReaderModal';
+const ProtocolReaderModal = React.lazy(() =>
+  import('./ProtocolReaderModal').then((m) => ({
+    default: m.ProtocolReaderModal,
+  }))
+);
 import {
   detectProtocolKind,
   getProtocolFormatLabel,
   printProtocolDocument
 } from '../utils/protocolDocument';
+import { triggerDataUrlDownload } from '../utils/mediaUpload';
+import { dbGetProtocolData } from '../utils/firebaseService';
+import { validateUploadFileSize } from '../utils/fileStorageLogic';
 
 interface ProtocolsViewProps {
   protocols: MeetingProtocol[];
   currentUser: UserProfile;
-  onAddProtocol: (protocol: MeetingProtocol) => void;
+  onAddProtocol: (protocol: MeetingProtocol) => Promise<void> | void;
   onDeleteProtocol: (protocolId: string) => void;
 }
 
@@ -62,6 +69,8 @@ export const ProtocolsView: React.FC<ProtocolsViewProps> = ({
   const [previewProtocol, setPreviewProtocol] = useState<MeetingProtocol | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [printingId, setPrintingId] = useState<string | null>(null);
+  const [loadingActionId, setLoadingActionId] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
   const [printError, setPrintError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -80,23 +89,79 @@ export const ProtocolsView: React.FC<ProtocolsViewProps> = ({
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
+  const resolveProtocolWithData = async (proto: MeetingProtocol): Promise<MeetingProtocol | null> => {
+    if (proto.fileData) return proto;
+    const resolvedData = await dbGetProtocolData(proto.id, proto.fileId);
+    if (!resolvedData) return null;
+    return { ...proto, fileData: resolvedData };
+  };
+
   // 1-Klick Drucken & PDF Speichern für Protokolle (inkl. DOCX & PDF)
   const handlePrintProtocol = async (proto: MeetingProtocol) => {
     setPrintError(null);
     setPrintingId(proto.id);
-    const res = await printProtocolDocument(proto);
-    setPrintingId(null);
-    if (!res.ok && res.error) {
-      setPrintError(res.error);
+    try {
+      const resolved = await resolveProtocolWithData(proto);
+      if (!resolved) {
+        setPrintError(`Die Protokoll-Datei „${proto.fileName}“ konnte nicht geladen werden.`);
+        return;
+      }
+      const res = await printProtocolDocument(resolved);
+      if (!res.ok && res.error) {
+        setPrintError(res.error);
+      }
+    } finally {
+      setPrintingId(null);
     }
   };
 
-  // Process dropped or selected file
+  const handleOpenPreview = async (proto: MeetingProtocol) => {
+    setPrintError(null);
+    if (proto.fileData) {
+      setPreviewProtocol(proto);
+      return;
+    }
+    setLoadingActionId(`read:${proto.id}`);
+    try {
+      const resolved = await resolveProtocolWithData(proto);
+      if (!resolved) {
+        setPrintError(`Die Protokoll-Datei „${proto.fileName}“ konnte nicht geladen werden.`);
+        return;
+      }
+      setPreviewProtocol(resolved);
+    } finally {
+      setLoadingActionId(null);
+    }
+  };
+
+  const handleDownloadProtocol = async (proto: MeetingProtocol) => {
+    setPrintError(null);
+    setLoadingActionId(`dl:${proto.id}`);
+    try {
+      const resolved = await resolveProtocolWithData(proto);
+      if (!resolved) {
+        setPrintError(`Die Protokoll-Datei „${proto.fileName}“ konnte nicht heruntergeladen werden.`);
+        return;
+      }
+      triggerDataUrlDownload(
+        resolved.fileData || '',
+        resolved.fileName,
+        resolved.fileType || 'application/octet-stream'
+      );
+    } finally {
+      setLoadingActionId(null);
+    }
+  };
+
+  // Process dropped or selected file (max. 10 MB)
   const handleProcessFile = (file: File) => {
     setDragError(null);
-    const maxSizeBytes = 15 * 1024 * 1024; // 15MB limit
-    if (file.size > maxSizeBytes) {
-      setDragError('Die Datei überschreitet die maximale Größe von 15 MB.');
+    const sizeCheck = validateUploadFileSize(file.size);
+    if (!sizeCheck.valid) {
+      setDragError(sizeCheck.error || 'Die Datei überschreitet das Limit von 10 MB.');
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
       return;
     }
 
@@ -168,9 +233,10 @@ export const ProtocolsView: React.FC<ProtocolsViewProps> = ({
     }
   };
 
-  const handleSaveProtocol = (e: React.FormEvent) => {
+  const handleSaveProtocol = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!stagedFile || !uploadTitle.trim()) return;
+    if (!stagedFile || !uploadTitle.trim() || isSaving) return;
+    setDragError(null);
 
     const newProtocol: MeetingProtocol = {
       id: `proto-${Date.now()}`,
@@ -187,12 +253,19 @@ export const ProtocolsView: React.FC<ProtocolsViewProps> = ({
       uploadedAt: new Date().toISOString()
     };
 
-    onAddProtocol(newProtocol);
-    setStagedFile(null);
-    setUploadTitle('');
-    setUploadDescription('');
-    setStatusMessage(`Protokoll „${newProtocol.title}“ erfolgreich hochgeladen!`);
-    setTimeout(() => setStatusMessage(null), 4000);
+    setIsSaving(true);
+    try {
+      await onAddProtocol(newProtocol);
+      setStagedFile(null);
+      setUploadTitle('');
+      setUploadDescription('');
+      setStatusMessage(`Protokoll „${newProtocol.title}“ erfolgreich hochgeladen!`);
+      setTimeout(() => setStatusMessage(null), 4000);
+    } catch {
+      setDragError('Protokoll konnte nicht gespeichert werden. Bitte erneut versuchen.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleCancelStaging = () => {
@@ -276,7 +349,7 @@ export const ProtocolsView: React.FC<ProtocolsViewProps> = ({
             <span>Neues Protokoll hochladen (Drag & Drop)</span>
           </span>
           <span className="text-[11px] font-normal text-slate-400">
-            PDF, Word, Text oder Bild (max. 15 MB)
+            PDF, Word, Text oder Bild (max. 10 MB)
           </span>
         </h3>
 
@@ -421,16 +494,22 @@ export const ProtocolsView: React.FC<ProtocolsViewProps> = ({
               <button
                 type="button"
                 onClick={handleCancelStaging}
+                disabled={isSaving}
                 className="px-3.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
               >
                 Abbrechen
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                disabled={isSaving}
+                className="px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
               >
-                <UploadCloud className="w-4 h-4" />
-                <span>Protokoll speichern & ablegen</span>
+                {isSaving ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <UploadCloud className="w-4 h-4" />
+                )}
+                <span>{isSaving ? 'Wird hochgeladen...' : 'Protokoll speichern & ablegen'}</span>
               </button>
             </div>
           </form>
@@ -527,18 +606,23 @@ export const ProtocolsView: React.FC<ProtocolsViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2 shrink-0 self-start">
                     <button
                       type="button"
-                      onClick={() => setPreviewProtocol(proto)}
-                      className="min-h-[40px] px-3 py-2 bg-red-50 hover:bg-red-100 text-red-800 dark:bg-red-950/50 dark:hover:bg-red-900/60 dark:text-red-300 dark:border-red-800/60 border border-red-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
+                      onClick={() => void handleOpenPreview(proto)}
+                      disabled={loadingActionId !== null}
+                      className="min-h-[40px] px-3 py-2 bg-red-50 hover:bg-red-100 text-red-800 dark:bg-red-950/50 dark:hover:bg-red-900/60 dark:text-red-300 dark:border-red-800/60 border border-red-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs disabled:opacity-60"
                       title="Protokoll direkt in der Vollbild-Leseansicht öffnen"
                     >
-                      <Eye className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                      {loadingActionId === `read:${proto.id}` ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-red-600 dark:text-red-400" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                      )}
                       <span>Öffnen / Lesen</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => void handlePrintProtocol(proto)}
-                      disabled={isCurrentlyPrinting}
+                      disabled={isCurrentlyPrinting || loadingActionId !== null}
                       className="min-h-[40px] px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-950 dark:bg-amber-950/40 dark:hover:bg-amber-900/50 dark:text-amber-200 dark:border-amber-800/60 border border-amber-200/90 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs disabled:opacity-60"
                       title="Protokoll sauber drucken oder als PDF speichern"
                     >
@@ -550,15 +634,20 @@ export const ProtocolsView: React.FC<ProtocolsViewProps> = ({
                       <span className="hidden sm:inline">Drucken</span>
                     </button>
 
-                    <a
-                      href={proto.fileData}
-                      download={proto.fileName}
-                      className="min-h-[40px] px-3.5 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-bold shadow-xs hover:shadow flex items-center gap-1.5 transition-all cursor-pointer"
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadProtocol(proto)}
+                      disabled={loadingActionId !== null}
+                      className="min-h-[40px] px-3.5 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-bold shadow-xs hover:shadow flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
                       title={`${proto.fileName} herunterladen`}
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      {loadingActionId === `dl:${proto.id}` ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
                       <span className="hidden sm:inline">Download</span>
-                    </a>
+                    </button>
 
                     {isCanDelete && (
                       <button
@@ -605,10 +694,12 @@ export const ProtocolsView: React.FC<ProtocolsViewProps> = ({
 
       {/* FULLSCREEN MOBILE-FIRST PROTOCOL READER */}
       {previewProtocol && (
-        <ProtocolReaderModal
-          protocol={previewProtocol}
-          onClose={() => setPreviewProtocol(null)}
-        />
+        <Suspense fallback={null}>
+          <ProtocolReaderModal
+            protocol={previewProtocol}
+            onClose={() => setPreviewProtocol(null)}
+          />
+        </Suspense>
       )}
 
       {/* DELETE CONFIRMATION MODAL */}

@@ -27,7 +27,10 @@ import {
   MessageCircle,
   PhoneCall,
   Globe,
-  Flag
+  Flag,
+  KeyRound,
+  RefreshCw,
+  ShieldCheck
 } from 'lucide-react';
 import { getWhatsAppUrl, getTelUrl } from '../utils/phoneUtils';
 import { 
@@ -42,6 +45,26 @@ import {
   isVereinigungNewsManager,
   resolveClubWebsite
 } from '../utils/clubLogic';
+import {
+  MIN_NEW_PASSWORD_LENGTH,
+  MigrationPreviewSummary,
+  svgMarkupToDataUrl,
+  validateNewPassword,
+} from '../utils/authLogic';
+import {
+  BatchMigrationResult,
+  createMemberWithAuthFromAdmin,
+  getMigrationPreviewStats,
+  runMemberBatchMigration,
+} from '../utils/authService';
+import {
+  FileMigrationPreview,
+  FileMigrationResult,
+} from '../utils/fileStorageLogic';
+import {
+  getFileMigrationPreviewStats,
+  runFileStorageMigration,
+} from '../utils/firebaseService';
 import { ClubLogo, MemberClubLogos, VereinigungBadgeLogo } from './ClubLogo';
 import { UserAvatar } from './UserAvatar';
 
@@ -135,7 +158,102 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
   const [newUserVereinigungRole, setNewUserVereinigungRole] = useState<VereinigungRole | 'none'>('none');
   const [newUserIsPraesident, setNewUserIsPraesident] = useState(false);
   const [newUserIsZugmarschall, setNewUserIsZugmarschall] = useState(false);
-  const [newUserPassword, setNewUserPassword] = useState('geheim123');
+  const [newUserPassword, setNewUserPassword] = useState('');
+  const [newUserError, setNewUserError] = useState<string | null>(null);
+  const [isCreatingUser, setIsCreatingUser] = useState(false);
+
+  // Präsidium member batch migration state (no plaintext passwords ever stored or rendered)
+  const [migrationPreview, setMigrationPreview] = useState<MigrationPreviewSummary | null>(null);
+  const [migrationLoading, setMigrationLoading] = useState(false);
+  const [migrationError, setMigrationError] = useState<string | null>(null);
+  const [migrationRunning, setMigrationRunning] = useState(false);
+  const [migrationProgress, setMigrationProgress] = useState<string | null>(null);
+  const [migrationResult, setMigrationResult] = useState<BatchMigrationResult | null>(null);
+
+  const loadMigrationPreview = async () => {
+    setMigrationLoading(true);
+    setMigrationError(null);
+    try {
+      const summary = await getMigrationPreviewStats();
+      setMigrationPreview(summary);
+    } catch (err) {
+      setMigrationError(
+        err instanceof Error ? err.message : 'Vorschau konnte nicht geladen werden.'
+      );
+    } finally {
+      setMigrationLoading(false);
+    }
+  };
+
+  // Präsidium file storage migration state (Protokolle & Vereinigung -> files/{fileId})
+  const [fileMigrationPreview, setFileMigrationPreview] = useState<FileMigrationPreview | null>(null);
+  const [fileMigrationLoading, setFileMigrationLoading] = useState(false);
+  const [fileMigrationError, setFileMigrationError] = useState<string | null>(null);
+  const [fileMigrationRunning, setFileMigrationRunning] = useState(false);
+  const [fileMigrationProgress, setFileMigrationProgress] = useState<string | null>(null);
+  const [fileMigrationResult, setFileMigrationResult] = useState<FileMigrationResult | null>(null);
+
+  const loadFileMigrationPreview = async () => {
+    setFileMigrationLoading(true);
+    setFileMigrationError(null);
+    try {
+      const summary = await getFileMigrationPreviewStats();
+      setFileMigrationPreview(summary);
+    } catch (err) {
+      setFileMigrationError(
+        err instanceof Error ? err.message : 'Dateivorschau konnte nicht geladen werden.'
+      );
+    } finally {
+      setFileMigrationLoading(false);
+    }
+  };
+
+  React.useEffect(() => {
+    if (isAuthorized && activePraesidiumTab === 'mitglieder') {
+      void loadMigrationPreview();
+      void loadFileMigrationPreview();
+    }
+  }, [isAuthorized, activePraesidiumTab, allUsers.length]);
+
+  const handleStartBatchMigration = async () => {
+    setMigrationRunning(true);
+    setMigrationError(null);
+    setMigrationProgress('Starte Übernahme...');
+    try {
+      const result = await runMemberBatchMigration((current, total, memberName) => {
+        setMigrationProgress(`Übernehme ${current} von ${total}: ${memberName}`);
+      });
+      setMigrationResult(result);
+      setMigrationPreview(result.summaryAfter);
+    } catch (err) {
+      setMigrationError(
+        err instanceof Error ? err.message : 'Fehler bei der Mitglieder-Übernahme.'
+      );
+    } finally {
+      setMigrationRunning(false);
+      setMigrationProgress(null);
+    }
+  };
+
+  const handleStartFileMigration = async () => {
+    setFileMigrationRunning(true);
+    setFileMigrationError(null);
+    setFileMigrationProgress('Prüfe gespeicherte Protokolle und Vereinigungs-Anhänge...');
+    try {
+      const result = await runFileStorageMigration((current, total, label) => {
+        setFileMigrationProgress(`Lagere aus (${current} von ${total}): ${label}`);
+      });
+      setFileMigrationResult(result);
+      setFileMigrationPreview(result.previewAfter);
+    } catch (err) {
+      setFileMigrationError(
+        err instanceof Error ? err.message : 'Fehler beim Auslagern der Dateien.'
+      );
+    } finally {
+      setFileMigrationRunning(false);
+      setFileMigrationProgress(null);
+    }
+  };
 
   // Club creation modal
   const [isAddClubOpen, setIsAddClubOpen] = useState(false);
@@ -265,54 +383,68 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
     setUserToDelete(null);
   };
 
-  const handleCreateUserSubmit = (e: React.FormEvent) => {
+  const handleCreateUserSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newUserName.trim() || !newUserEmail.trim() || !newUserMobile.trim()) return;
+    setNewUserError(null);
+
+    if (!newUserName.trim() || !newUserEmail.trim() || !newUserMobile.trim()) {
+      setNewUserError('Bitte Name, E-Mail-Adresse und Handynummer ausfüllen.');
+      return;
+    }
+
+    const pwCheck = validateNewPassword(newUserPassword);
+    if (!pwCheck.valid) {
+      setNewUserError(pwCheck.error || 'Bitte ein gültiges Passwort vergeben.');
+      return;
+    }
 
     const newRole = newUserPraesidiumRole === 'none' ? null : newUserPraesidiumRole;
     const newVereinigungRole = newUserVereinigungRole === 'none' ? null : newUserVereinigungRole;
     const initials = newUserName.trim().split(' ').map(p => p[0]).join('').toUpperCase().slice(0, 2);
 
-    const created: UserProfile = {
-      id: `user-${Date.now()}`,
-      name: newUserName.trim(),
-      email: newUserEmail.trim(),
-      mobile: newUserMobile.trim(),
-      phone: newUserPhone.trim(),
-      clubId: newUserClubId,
-      positionInClub: newUserPosition.trim(),
-      address: newUserAddress.trim(),
-      praesidiumRole: newRole,
-      vereinigungRole: newVereinigungRole,
-      isPraesident: newUserIsPraesident,
-      isZugmarschall: newUserIsZugmarschall,
-      avatar: initials,
-      joinedDate: new Date().toISOString().split('T')[0],
-      password: newUserPassword,
-      hasAcceptedTerms: true,
-      termsAcceptedDate: new Date().toISOString()
-    };
+    setIsCreatingUser(true);
+    try {
+      const created = await createMemberWithAuthFromAdmin({
+        profile: {
+          name: newUserName.trim(),
+          email: newUserEmail.trim().toLowerCase(),
+          mobile: newUserMobile.trim(),
+          phone: newUserPhone.trim(),
+          clubId: newUserClubId,
+          positionInClub: newUserPosition.trim(),
+          address: newUserAddress.trim(),
+          praesidiumRole: newRole,
+          vereinigungRole: newVereinigungRole,
+          isPraesident: newUserIsPraesident,
+          isZugmarschall: newUserIsZugmarschall,
+          avatar: initials,
+          joinedDate: new Date().toISOString().split('T')[0],
+          hasAcceptedTerms: true,
+          termsAcceptedDate: new Date().toISOString(),
+        },
+        password: newUserPassword,
+      });
 
-    if (onCreateUser) {
-      onCreateUser(created);
-    }
-    if (newRole) {
-      onUpdateUserRole(created.id, newRole);
-    }
-    if (newVereinigungRole && onUpdateUserVereinigungRole) {
-      onUpdateUserVereinigungRole(created.id, newVereinigungRole);
-    }
+      onCreateUser?.(created);
 
-    setIsAddUserOpen(false);
-    setNewUserName('');
-    setNewUserEmail('');
-    setNewUserMobile('');
-    setNewUserPhone('');
-    setNewUserAddress('');
-    setNewUserPraesidiumRole('none');
-    setNewUserVereinigungRole('none');
-    setNewUserIsPraesident(false);
-    setNewUserIsZugmarschall(false);
+      setIsAddUserOpen(false);
+      setNewUserName('');
+      setNewUserEmail('');
+      setNewUserMobile('');
+      setNewUserPhone('');
+      setNewUserAddress('');
+      setNewUserPassword('');
+      setNewUserPraesidiumRole('none');
+      setNewUserVereinigungRole('none');
+      setNewUserIsPraesident(false);
+      setNewUserIsZugmarschall(false);
+    } catch (err) {
+      setNewUserError(
+        err instanceof Error ? err.message : 'Mitglied konnte nicht angelegt werden.'
+      );
+    } finally {
+      setIsCreatingUser(false);
+    }
   };
 
   const extraNotificationEmails = vereinigungSettings?.notificationEmails || [];
@@ -434,7 +566,7 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
       name: newClubName.trim(),
       shortName: newShortName.trim() || newClubName.trim(),
       category: newCategory,
-      logo: newLogoDataUrl || logoSvg,
+      logo: newLogoDataUrl || svgMarkupToDataUrl(logoSvg),
       color: newColor,
       secondaryColor: secondaryColorValue,
       description: newDescription.trim() || `Mitgliedsverein im Narrenkreis Bruchsal (${newLocation}).`,
@@ -930,6 +1062,300 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
       {/* Content Tab 2: Mitgliederverwaltung */}
       {activePraesidiumTab === 'mitglieder' && (
         <div className="space-y-4">
+          {/* Präsidium-only Firebase Auth Batch Migration Panel (zero passwords shown) */}
+          <div className="bg-white rounded-2xl border border-amber-200 p-5 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-amber-700" />
+                  <span>Mitglieder-Übernahme in Firebase Authentication</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Vorschau und einmalige, gefahrlos wiederholbare Übernahme bestehender Mitglieder mit altem Passwort (Passwörter werden dabei nie angezeigt).
+                </p>
+              </div>
+              <div className="flex items-center gap-2 self-start sm:self-auto">
+                <button
+                  type="button"
+                  disabled={migrationLoading || migrationRunning}
+                  onClick={loadMigrationPreview}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${migrationLoading ? 'animate-spin' : ''}`} />
+                  <span>Vorschau aktualisieren</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    migrationRunning ||
+                    migrationLoading ||
+                    !migrationPreview ||
+                    (migrationPreview.readyToMigrateIds.length === 0 &&
+                      migrationPreview.missingMappingsCount === 0)
+                  }
+                  onClick={handleStartBatchMigration}
+                  className="px-3.5 py-1.5 text-xs font-bold text-slate-900 bg-amber-300 hover:bg-amber-400 disabled:opacity-50 rounded-lg shadow-2xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{migrationRunning ? 'Übernahme läuft...' : 'Übernahme starten'}</span>
+                </button>
+              </div>
+            </div>
+
+            {migrationError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{migrationError}</span>
+              </div>
+            )}
+
+            {migrationProgress && (
+              <div className="p-3 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl text-xs font-medium">
+                {migrationProgress}
+              </div>
+            )}
+
+            {migrationPreview && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <span className="text-[11px] text-slate-500 block">Mitglieder gesamt</span>
+                    <span className="text-lg font-bold text-slate-900 tabular-nums">{migrationPreview.totalMembers}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                    <span className="text-[11px] text-emerald-700 block">Schon übernommen</span>
+                    <span className="text-lg font-bold text-emerald-900 tabular-nums">{migrationPreview.alreadyMigratedCount}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200">
+                    <span className="text-[11px] text-amber-800 block">Mit Passwort</span>
+                    <span className="text-lg font-bold text-amber-950 tabular-nums">{migrationPreview.withPasswordCount}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200">
+                    <span className="text-[11px] text-sky-800 block">Davon unter 6 Zeichen</span>
+                    <span className="text-lg font-bold text-sky-950 tabular-nums">{migrationPreview.shortPasswordCount}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <span className="text-[11px] text-slate-600 block">Ohne Passwort</span>
+                    <span className="text-lg font-bold text-slate-900 tabular-nums">{migrationPreview.withoutPasswordCount}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-200">
+                    <span className="text-[11px] text-rose-700 block">Doppelte / ungültige E-Mail</span>
+                    <span className="text-lg font-bold text-rose-900 tabular-nums">{migrationPreview.duplicateOrInvalidEmailCount}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-violet-50/70 border border-violet-200">
+                    <span className="text-[11px] text-violet-800 block">Fehlende Zuordnungen</span>
+                    <span className="text-lg font-bold text-violet-950 tabular-nums">{migrationPreview.missingMappingsCount}</span>
+                  </div>
+                </div>
+
+                {migrationPreview.missingMappingsCount > 0 && (
+                  <div className="p-3 bg-violet-50/60 border border-violet-200 rounded-xl text-xs">
+                    <p className="font-semibold text-violet-900">
+                      Fehlende members- oder loginNames-Einträge ({migrationPreview.missingMappingsCount}) — werden beim Klick auf „Übernahme starten“ automatisch nachgetragen:
+                    </p>
+                    <p className="text-violet-800 mt-1">
+                      {migrationPreview.missingMappingMembers
+                        .map((m) => {
+                          const missing: string[] = [];
+                          if (m.missingMemberMapping) missing.push('members');
+                          if (m.missingLoginNameMapping) missing.push('loginNames');
+                          return `${m.name} (${missing.join(', ')})`;
+                        })
+                        .join(', ')}
+                    </p>
+                  </div>
+                )}
+
+                {/* Only count & names for < 6 char passwords (never any password values) */}
+                {migrationPreview.shortPasswordCount > 0 && (
+                  <div className="p-3 bg-sky-50/60 border border-sky-200 rounded-xl text-xs">
+                    <p className="font-semibold text-sky-900">
+                      Mitglieder mit altem Passwort unter 6 Zeichen ({migrationPreview.shortPasswordCount}) — behalten ihren Zugang beim Übernehmen:
+                    </p>
+                    <p className="text-sky-800 mt-1">
+                      {migrationPreview.shortPasswordMembers.map((m) => m.name).join(', ')}
+                    </p>
+                  </div>
+                )}
+
+                {migrationPreview.withoutPasswordCount > 0 && (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs">
+                    <p className="font-semibold text-slate-800">
+                      Mitglieder ohne hinterlegtes Passwort ({migrationPreview.withoutPasswordCount}) — werden nicht automatisch übernommen:
+                    </p>
+                    <ul className="list-disc list-inside text-slate-600 mt-1 space-y-0.5">
+                      {migrationPreview.withoutPasswordMembers.map((m) => (
+                        <li key={m.id}>
+                          {m.name} ({m.email || 'keine E-Mail'})
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {migrationPreview.duplicateOrInvalidEmailCount > 0 && (
+                  <div className="p-3 bg-rose-50/60 border border-rose-200 rounded-xl text-xs">
+                    <p className="font-semibold text-rose-900">
+                      Mitglieder mit doppelter oder ungültiger E-Mail-Adresse ({migrationPreview.duplicateOrInvalidEmailCount}) — werden nicht automatisch übernommen:
+                    </p>
+                    <ul className="list-disc list-inside text-rose-800 mt-1 space-y-0.5">
+                      {migrationPreview.duplicateOrInvalidEmailMembers.map((m) => (
+                        <li key={m.id}>
+                          {m.name} ({m.email || 'keine E-Mail'}) —{' '}
+                          {m.reason === 'duplicate-email'
+                            ? 'E-Mail doppelt vergeben'
+                            : m.reason === 'invalid-email'
+                              ? 'ungültige E-Mail'
+                              : 'E-Mail fehlt'}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {migrationResult && (
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
+                <div className="flex flex-wrap items-center gap-3 font-bold">
+                  <span className="text-emerald-700">Übernommen: {migrationResult.migratedCount}</span>
+                  <span className="text-violet-700">Zuordnungen nachgetragen: {migrationResult.backfilledCount}</span>
+                  <span className="text-amber-700">Übersprungen: {migrationResult.skippedCount}</span>
+                  <span className="text-rose-700">Fehler: {migrationResult.errorCount}</span>
+                </div>
+                {migrationResult.items.length > 0 && (
+                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-200 border border-slate-200 rounded-lg bg-white">
+                    {migrationResult.items.map((item) => (
+                      <div key={item.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-semibold text-slate-900">{item.name}</span>
+                          {item.email && <span className="text-slate-500 ml-1.5 font-mono text-[11px]">({item.email})</span>}
+                        </div>
+                        <span
+                          className={`text-[11px] font-semibold shrink-0 ${
+                            item.status === 'migrated'
+                              ? 'text-emerald-700'
+                              : item.status === 'backfilled'
+                                ? 'text-violet-700'
+                                : item.status === 'skipped'
+                                  ? 'text-amber-700'
+                                  : 'text-rose-700'
+                          }`}
+                        >
+                          {item.status === 'migrated'
+                            ? 'Übernommen'
+                            : item.status === 'backfilled'
+                              ? `Nachgetragen${item.reason ? `: ${item.reason}` : ''}`
+                              : item.status === 'skipped'
+                                ? `Übersprungen${item.reason ? `: ${item.reason}` : ''}`
+                                : `Fehler${item.reason ? `: ${item.reason}` : ''}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* One-time idempotent File Storage Migration Panel (Protokolle & Vereinigung -> files/{fileId}) */}
+          <div className="bg-white rounded-2xl border border-sky-200 p-5 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <FileCheck className="w-4 h-4 text-sky-700" />
+                  <span>Dateien auslagern (Protokolle &amp; Vereinigung)</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Verschiebt eingebettete Dateien aus Protokollen und Vereinigungs-News in die eigene Sammlung <code className="font-mono text-[11px]">files</code> (Stücke bis 700 KB, max. 10 MB pro Datei). Gefahrlos wiederholbar.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 self-start sm:self-auto">
+                <button
+                  type="button"
+                  disabled={fileMigrationLoading || fileMigrationRunning}
+                  onClick={loadFileMigrationPreview}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${fileMigrationLoading ? 'animate-spin' : ''}`} />
+                  <span>Vorschau aktualisieren</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={fileMigrationRunning || fileMigrationLoading}
+                  onClick={handleStartFileMigration}
+                  className="px-3.5 py-1.5 text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 rounded-lg shadow-2xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{fileMigrationRunning ? 'Lagere aus...' : 'Dateien jetzt auslagern'}</span>
+                </button>
+              </div>
+            </div>
+
+            {fileMigrationError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{fileMigrationError}</span>
+              </div>
+            )}
+
+            {fileMigrationProgress && (
+              <div className="p-3 bg-sky-50 border border-sky-200 text-sky-900 rounded-xl text-xs font-medium">
+                {fileMigrationProgress}
+              </div>
+            )}
+
+            {fileMigrationPreview && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[11px] text-slate-500 block">Protokolle gesamt</span>
+                  <span className="text-lg font-bold text-slate-900 tabular-nums">{fileMigrationPreview.protocolsTotal}</span>
+                </div>
+                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200">
+                  <span className="text-[11px] text-amber-800 block">Protokolle offen</span>
+                  <span className="text-lg font-bold text-amber-950 tabular-nums">{fileMigrationPreview.protocolsNeedingMigration}</span>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                  <span className="text-[11px] text-emerald-700 block">Protokolle ausgelagert</span>
+                  <span className="text-lg font-bold text-emerald-900 tabular-nums">{fileMigrationPreview.protocolsAlreadyMigrated}</span>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[11px] text-slate-600 block">Vereinigung-Anhänge</span>
+                  <span className="text-lg font-bold text-slate-900 tabular-nums">{fileMigrationPreview.vereinigungTotalWithAttachment}</span>
+                </div>
+                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200">
+                  <span className="text-[11px] text-amber-800 block">Anhänge offen</span>
+                  <span className="text-lg font-bold text-amber-950 tabular-nums">{fileMigrationPreview.vereinigungNeedingMigration}</span>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                  <span className="text-[11px] text-emerald-700 block">Anhänge ausgelagert</span>
+                  <span className="text-lg font-bold text-emerald-900 tabular-nums">{fileMigrationPreview.vereinigungAlreadyMigrated}</span>
+                </div>
+              </div>
+            )}
+
+            {fileMigrationResult && (
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
+                <div className="flex flex-wrap items-center gap-3 font-bold">
+                  <span className="text-slate-700">Geprüft: {fileMigrationResult.totalChecked}</span>
+                  <span className="text-emerald-700">Protokolle ausgelagert: {fileMigrationResult.migratedProtocols}</span>
+                  <span className="text-sky-700">Vereinigung ausgelagert: {fileMigrationResult.migratedVereinigung}</span>
+                  <span className="text-amber-700">Übersprungen: {fileMigrationResult.skippedCount}</span>
+                  <span className="text-rose-700">Fehler: {fileMigrationResult.errorCount}</span>
+                </div>
+                {fileMigrationResult.errors.length > 0 && (
+                  <ul className="list-disc list-inside text-rose-700 space-y-0.5">
+                    {fileMigrationResult.errors.map((errItem) => (
+                      <li key={`${errItem.collection}:${errItem.id}`}>
+                        {errItem.title} ({errItem.collection}): {errItem.reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Controls Bar: Search, Filters, Stats */}
           <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="flex-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
@@ -2080,6 +2506,12 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
                 </div>
               </div>
 
+              {newUserError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs">
+                  {newUserError}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
@@ -2098,11 +2530,13 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    Initiales Passwort *
+                    Initiales Passwort (mind. {MIN_NEW_PASSWORD_LENGTH} Zeichen) *
                   </label>
                   <input
-                    type="text"
+                    type="password"
                     required
+                    minLength={MIN_NEW_PASSWORD_LENGTH}
+                    placeholder={`Mind. ${MIN_NEW_PASSWORD_LENGTH} Zeichen`}
                     value={newUserPassword}
                     onChange={(e) => setNewUserPassword(e.target.value)}
                     className="w-full text-sm px-3 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-600"
@@ -2183,10 +2617,11 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 text-xs font-semibold text-slate-900 bg-amber-300 hover:bg-amber-400 rounded-lg shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                  disabled={isCreatingUser}
+                  className="px-5 py-2 text-xs font-semibold text-slate-900 bg-amber-300 hover:bg-amber-400 disabled:opacity-60 rounded-lg shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
-                  <span>Mitglied speichern & freischalten</span>
+                  <span>{isCreatingUser ? 'Lege Konto an...' : 'Mitglied speichern & freischalten'}</span>
                 </button>
               </div>
             </form>

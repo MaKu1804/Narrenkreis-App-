@@ -1,61 +1,93 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  X, 
-  User, 
-  Mail, 
-  Smartphone, 
-  Lock, 
-  ShieldCheck, 
-  Check, 
-  AlertCircle, 
-  FileText, 
-  LogIn, 
-  UserPlus, 
-  Shield, 
-  ExternalLink,
-  Search,
-  ChevronDown,
-  CheckCircle2,
+import {
+  X,
+  Mail,
+  Smartphone,
+  Lock,
+  Check,
+  AlertCircle,
+  LogIn,
+  UserPlus,
   KeyRound,
   ArrowLeft,
-  Send,
-  Building2
+  RefreshCw,
+  ShieldCheck,
 } from 'lucide-react';
 import { UserProfile, Club, validateProfile } from '../utils/clubLogic';
-import { ClubLogo } from './ClubLogo';
+import {
+  MIN_NEW_PASSWORD_LENGTH,
+  validateLoginPassword,
+  validateNewPassword,
+} from '../utils/authLogic';
+import {
+  signInWithNameOrEmail,
+  registerMemberWithAuth,
+  requestPasswordReset,
+  verifyResetCodeEmail,
+  confirmPasswordResetWithSuffix,
+  claimPasswordlessProfile,
+  checkVerificationAndLinkProfile,
+  resendVerificationEmailForCurrentUser,
+  signOutFirebaseUser,
+} from '../utils/authService';
 import { ClubSelector } from './ClubSelector';
+
+export interface VerificationContext {
+  profileId: string;
+  email: string;
+  name: string;
+}
 
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLogin: (user: UserProfile) => void;
   onRegister: (newUser: UserProfile) => void;
-  onUpdateUser?: (updated: UserProfile) => void;
-  users: UserProfile[];
   clubs: Club[];
   onOpenLegal: (tab: 'impressum' | 'datenschutz') => void;
   isLandingPage?: boolean;
+  initialResetOobCode?: string | null;
+  onClearResetParams?: () => void;
+  pendingVerificationContext?: VerificationContext | null;
+  onClearVerificationContext?: () => void;
 }
+
+type AuthModalMode =
+  | 'login'
+  | 'register'
+  | 'forgot'
+  | 'reset-confirm'
+  | 'claim-passwordless'
+  | 'verify-email';
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   onClose,
   onLogin,
   onRegister,
-  onUpdateUser,
-  users,
   clubs,
   onOpenLegal,
-  isLandingPage = false
+  isLandingPage = false,
+  initialResetOobCode = null,
+  onClearResetParams,
+  pendingVerificationContext = null,
+  onClearVerificationContext,
 }) => {
-  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
+  const [mode, setMode] = useState<AuthModalMode>(
+    initialResetOobCode
+      ? 'reset-confirm'
+      : pendingVerificationContext
+        ? 'verify-email'
+        : 'login'
+  );
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Login Form
-  const [loginEmail, setLoginEmail] = useState('');
+  const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  // Register Form (Pflichtfelder aus Profil)
+  // Register Form
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [mobile, setMobile] = useState('');
@@ -68,61 +100,155 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [registerErrors, setRegisterErrors] = useState<string[]>([]);
   const [registerSuccess, setRegisterSuccess] = useState(false);
 
-  // Forgot Password / Emergency Reset state
-  const [forgotEmail, setForgotEmail] = useState('');
-  const [forgotStep, setForgotStep] = useState<'request' | 'reset'>('request');
+  // Forgot Password (Firebase sendPasswordResetEmail)
+  const [forgotIdentifier, setForgotIdentifier] = useState('');
   const [forgotError, setForgotError] = useState<string | null>(null);
   const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
-  const [foundUserForReset, setFoundUserForReset] = useState<UserProfile | null>(null);
-  const [resetCode, setResetCode] = useState('');
-  const [newPasswordForReset, setNewPasswordForReset] = useState('');
-  const [confirmPasswordForReset, setConfirmPasswordForReset] = useState('');
+
+  // Custom Reset Password Confirmation (?mode=resetPassword&oobCode=...)
+  const [resetOobCode, setResetOobCode] = useState(initialResetOobCode || '');
+  const [resetEmailDisplay, setResetEmailDisplay] = useState<string | null>(null);
+  const [resetValidatingCode, setResetValidatingCode] = useState(false);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetSuccess, setResetSuccess] = useState<string | null>(null);
+
+  // Passwordless Legacy Profile Claim & Email Verification
+  const [claimContext, setClaimContext] = useState<VerificationContext | null>(
+    pendingVerificationContext
+  );
+  const [claimPassword, setClaimPassword] = useState('');
+  const [claimConfirmPassword, setClaimConfirmPassword] = useState('');
+  const [claimError, setClaimError] = useState<string | null>(null);
+  const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
 
   useEffect(() => {
-    if ((!clubId || !clubs.some(c => c.id === clubId)) && clubs.length > 0) {
+    if ((!clubId || !clubs.some((c) => c.id === clubId)) && clubs.length > 0) {
       setClubId(clubs[0].id);
     }
   }, [clubs, clubId]);
 
+  // Detect reset link parameters (?mode=resetPassword&oobCode=...)
+  useEffect(() => {
+    if (!initialResetOobCode) return;
+    setResetOobCode(initialResetOobCode);
+    setMode('reset-confirm');
+    setResetError(null);
+    setResetSuccess(null);
+    setResetValidatingCode(true);
+
+    let cancelled = false;
+    verifyResetCodeEmail(initialResetOobCode)
+      .then((resolvedEmail) => {
+        if (!cancelled) {
+          setResetEmailDisplay(resolvedEmail);
+        }
+      })
+      .catch(() => {
+        // Keep form visible so user sees clear message when submitting or reloading;
+        // surface hint only if not already handled
+        if (!cancelled) {
+          setResetEmailDisplay(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setResetValidatingCode(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialResetOobCode]);
+
+  // Detect pending email verification from onAuthStateChanged
+  useEffect(() => {
+    if (!pendingVerificationContext) return;
+    setClaimContext(pendingVerificationContext);
+    setMode('verify-email');
+  }, [pendingVerificationContext]);
+
   if (!isOpen) return null;
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const resetAllErrors = () => {
+    setLoginError(null);
+    setRegisterErrors([]);
+    setForgotError(null);
+    setForgotSuccess(null);
+    setResetError(null);
+    setClaimError(null);
+    setVerifyError(null);
+    setVerifyMessage(null);
+  };
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
 
-    const emailTrimmed = loginEmail.trim().toLowerCase();
-    const foundUser = users.find(u => 
-      u.email.toLowerCase() === emailTrimmed || 
-      u.name.toLowerCase() === emailTrimmed
-    );
-
-    if (!foundUser) {
-      setLoginError('Kein Mitgliedsprofil mit dieser E-Mail-Adresse oder diesem Namen gefunden.');
+    const pwCheck = validateLoginPassword(loginPassword);
+    if (!pwCheck.valid) {
+      setLoginError(pwCheck.error || 'Bitte gib dein Passwort ein.');
       return;
     }
 
-    // If user has a password set, verify it
-    if (foundUser.password && loginPassword && foundUser.password !== loginPassword) {
-      setLoginError('Ungültiges Passwort für dieses Profil. Nutze bei Bedarf den Link „Passwort vergessen?“.');
-      return;
-    }
+    setIsSubmitting(true);
+    try {
+      const result = await signInWithNameOrEmail(loginIdentifier, loginPassword);
+      if (result.status === 'signed-in') {
+        setLoginPassword('');
+        onLogin(result.profile);
+        onClose();
+        return;
+      }
 
-    onLogin(foundUser);
-    onClose();
+      if (result.status === 'needs-password-setup') {
+        setClaimContext({
+          profileId: result.profileId,
+          email: result.email,
+          name: result.name,
+        });
+        setClaimPassword('');
+        setClaimConfirmPassword('');
+        setClaimError(null);
+        setMode('claim-passwordless');
+        return;
+      }
+
+      if (result.status === 'needs-email-verification') {
+        setClaimContext({
+          profileId: result.profileId,
+          email: result.email,
+          name: result.name,
+        });
+        setVerifyError(null);
+        setVerifyMessage(
+          `Für ${result.email} wurde bereits ein Konto erstellt. Bitte bestätige zuerst den Link in deiner E-Mail.`
+        );
+        setMode('verify-email');
+      }
+    } catch (err) {
+      setLoginError(
+        err instanceof Error ? err.message : 'Anmeldung fehlgeschlagen.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleRegisterSubmit = (e: React.FormEvent) => {
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const errors: string[] = [];
 
-    // Profile mandatory fields validation
     const candidate: Partial<UserProfile> = {
       name,
       email,
       mobile,
       secondaryMobile: secondaryMobile.trim() || undefined,
       clubId,
-      positionInClub
+      positionInClub,
     };
 
     const profileVal = validateProfile(candidate);
@@ -130,22 +256,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       errors.push(...profileVal.errors);
     }
 
-    // Password validation
-    if (!password || password.length < 4) {
-      errors.push('Bitte ein Passwort mit mindestens 4 Zeichen vergeben.');
-    }
-    if (password !== confirmPassword) {
-      errors.push('Die Passwörter stimmen nicht überein.');
+    const pwVal = validateNewPassword(password, confirmPassword);
+    if (!pwVal.valid && pwVal.error) {
+      errors.push(pwVal.error);
     }
 
-    // Impressum & Datenschutz Pflicht-Zustimmung
     if (!consentTerms) {
-      errors.push('Du musst dem Impressum und der Datenschutzerklärung zustimmen, um dich zu registrieren.');
-    }
-
-    // Check if email already registered
-    if (users.some(u => u.email.toLowerCase() === email.trim().toLowerCase())) {
-      errors.push('Diese E-Mail-Adresse ist bereits im Narrenkreis Bruchsal registriert.');
+      errors.push(
+        'Du musst dem Impressum und der Datenschutzerklärung zustimmen, um dich zu registrieren.'
+      );
     }
 
     if (errors.length > 0) {
@@ -154,95 +273,208 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
 
     setRegisterErrors([]);
+    setIsSubmitting(true);
 
-    const initials = name.trim().split(' ').map(p => p[0]).join('').toUpperCase().slice(0, 2);
+    try {
+      const initials = name
+        .trim()
+        .split(/\s+/)
+        .map((p) => p[0])
+        .join('')
+        .toUpperCase()
+        .slice(0, 2);
 
-    const newUser: UserProfile = {
-      id: `user-${Date.now()}`,
-      name: name.trim(),
-      email: email.trim().toLowerCase(),
-      mobile: mobile.trim(),
-      secondaryMobile: secondaryMobile.trim() || undefined,
-      clubId,
-      positionInClub: positionInClub.trim(),
-      avatar: initials || 'NB',
-      joinedDate: new Date().toISOString().split('T')[0],
-      password,
-      hasAcceptedTerms: true,
-      termsAcceptedDate: new Date().toISOString()
-    };
+      const createdUser = await registerMemberWithAuth({
+        profile: {
+          name: name.trim(),
+          email: email.trim().toLowerCase(),
+          mobile: mobile.trim(),
+          secondaryMobile: secondaryMobile.trim() || undefined,
+          clubId,
+          positionInClub: positionInClub.trim(),
+          avatar: initials || 'NB',
+          joinedDate: new Date().toISOString().split('T')[0],
+          hasAcceptedTerms: true,
+          termsAcceptedDate: new Date().toISOString(),
+        },
+        password,
+      });
 
-    setRegisterSuccess(true);
-    setTimeout(() => {
-      onRegister(newUser);
-      onClose();
-    }, 1200);
+      setPassword('');
+      setConfirmPassword('');
+      setRegisterSuccess(true);
+      onRegister(createdUser);
+      setTimeout(() => {
+        onClose();
+      }, 600);
+    } catch (err) {
+      setRegisterErrors([
+        err instanceof Error ? err.message : 'Registrierung fehlgeschlagen.',
+      ]);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  // Step 1: Request Password Reset via Email
-  const handleForgotRequestSubmit = (e: React.FormEvent) => {
+  const handleForgotRequestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setForgotError(null);
     setForgotSuccess(null);
+    setIsSubmitting(true);
 
-    const emailTrimmed = forgotEmail.trim().toLowerCase();
-    const foundUser = users.find(u => u.email.toLowerCase() === emailTrimmed);
-
-    if (!foundUser) {
-      setForgotError(`Kein registriertes Mitglied mit der E-Mail-Adresse „${forgotEmail}“ gefunden. Bitte überprüfe die Schreibweise.`);
-      return;
+    try {
+      const targetEmail = await requestPasswordReset(forgotIdentifier);
+      setForgotSuccess(
+        `Wir haben einen Link zum Zurücksetzen deines Passworts an ${targetEmail} gesendet. Lege dein neues Passwort auf der Seite aus der E-Mail fest und melde dich danach hier in der App ganz normal damit an.`
+      );
+    } catch (err) {
+      setForgotError(
+        err instanceof Error
+          ? err.message
+          : 'Passwort-Link konnte nicht versendet werden.'
+      );
+    } finally {
+      setIsSubmitting(false);
     }
-
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    setResetCode(code);
-    setFoundUserForReset(foundUser);
-    setForgotStep('reset');
-    setForgotSuccess(`Mitgliedskonto für ${foundUser.name} gefunden. Du kannst das Passwort jetzt direkt neu vergeben oder die Notfall-E-Mail öffnen.`);
   };
 
-  // Step 2: Set New Password & Save
-  const handlePasswordResetSubmit = (e: React.FormEvent) => {
+  const handleConfirmResetSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setForgotError(null);
+    setResetError(null);
+    setResetSuccess(null);
 
-    if (!foundUserForReset) return;
-
-    if (!newPasswordForReset || newPasswordForReset.length < 4) {
-      setForgotError('Das neue Passwort muss mindestens 4 Zeichen lang sein.');
+    const pwVal = validateNewPassword(resetNewPassword, resetConfirmPassword);
+    if (!pwVal.valid) {
+      setResetError(pwVal.error || 'Ungültiges Passwort.');
       return;
     }
 
-    if (newPasswordForReset !== confirmPasswordForReset) {
-      setForgotError('Die beiden Passwörter stimmen nicht überein.');
-      return;
+    setIsSubmitting(true);
+    try {
+      await confirmPasswordResetWithSuffix(
+        resetOobCode,
+        resetNewPassword,
+        resetConfirmPassword
+      );
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      setResetSuccess(
+        'Dein neues Passwort wurde gespeichert. Du kannst dich jetzt direkt damit anmelden.'
+      );
+      onClearResetParams?.();
+    } catch (err) {
+      setResetError(
+        err instanceof Error
+          ? err.message
+          : 'Das neue Passwort konnte nicht gespeichert werden.'
+      );
+    } finally {
+      setIsSubmitting(false);
     }
-
-    const updatedUser: UserProfile = {
-      ...foundUserForReset,
-      password: newPasswordForReset
-    };
-
-    if (onUpdateUser) {
-      onUpdateUser(updatedUser);
-    }
-
-    setForgotSuccess('Passwort erfolgreich geändert! Du wirst jetzt automatisch angemeldet...');
-    setTimeout(() => {
-      onLogin(updatedUser);
-      onClose();
-    }, 1200);
   };
 
-  const resetClub = foundUserForReset ? clubs.find(c => c.id === foundUserForReset.clubId) : null;
+  const handleClaimPasswordlessSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!claimContext) return;
+    setClaimError(null);
+
+    const pwVal = validateNewPassword(claimPassword, claimConfirmPassword);
+    if (!pwVal.valid) {
+      setClaimError(pwVal.error || 'Bitte ein gültiges Passwort wählen.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await claimPasswordlessProfile({
+        profileId: claimContext.profileId,
+        email: claimContext.email,
+        newPassword: claimPassword,
+        confirmPassword: claimConfirmPassword,
+      });
+      setClaimPassword('');
+      setClaimConfirmPassword('');
+      setVerifyError(null);
+      setVerifyMessage(
+        `Bestätigungs-E-Mail an ${claimContext.email} gesendet. Bitte klicke auf den Link in deinem Postfach und bestätige anschließend hier.`
+      );
+      setMode('verify-email');
+    } catch (err) {
+      setClaimError(
+        err instanceof Error
+          ? err.message
+          : 'Das Passwort konnte nicht festgelegt werden.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCheckEmailVerified = async () => {
+    if (!claimContext) return;
+    setVerifyError(null);
+    setVerifyMessage(null);
+    setIsSubmitting(true);
+    try {
+      const check = await checkVerificationAndLinkProfile(claimContext.profileId);
+      if (!check.verified || !check.profile) {
+        setVerifyError(
+          'Deine E-Mail-Adresse wurde noch nicht als bestätigt erkannt. Bitte öffne zuerst den Bestätigungs-Link in deinem Postfach.'
+        );
+        return;
+      }
+      onClearVerificationContext?.();
+      onLogin(check.profile);
+      onClose();
+    } catch (err) {
+      setVerifyError(
+        err instanceof Error
+          ? err.message
+          : 'Überprüfung fehlgeschlagen.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setVerifyError(null);
+    setIsSubmitting(true);
+    try {
+      await resendVerificationEmailForCurrentUser();
+      setVerifyMessage('Bestätigungs-E-Mail wurde erneut versendet.');
+    } catch (err) {
+      setVerifyError(
+        err instanceof Error
+          ? err.message
+          : 'E-Mail konnte nicht erneut gesendet werden.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCancelVerificationToLogin = async () => {
+    await signOutFirebaseUser().catch(() => {});
+    onClearVerificationContext?.();
+    setClaimContext(null);
+    resetAllErrors();
+    setMode('login');
+  };
 
   const contentCard = (
-    <div className={`bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 w-full max-w-lg flex flex-col overflow-hidden text-slate-900 dark:text-slate-100 transition-colors ${isLandingPage ? 'my-auto' : 'max-h-[92vh]'}`}>
+    <div
+      className={`bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 w-full max-w-lg flex flex-col overflow-hidden text-slate-900 dark:text-slate-100 transition-colors ${isLandingPage ? 'my-auto' : 'max-h-[92vh]'}`}
+    >
       {/* Header with Mode toggle */}
       <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-slate-950/60 shrink-0">
         <div className="flex items-center gap-1.5 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-xl">
           <button
             type="button"
-            onClick={() => { setMode('login'); setLoginError(null); setRegisterErrors([]); setForgotError(null); }}
+            onClick={() => {
+              resetAllErrors();
+              setMode('login');
+            }}
             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
               mode === 'login'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
@@ -255,7 +487,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
           <button
             type="button"
-            onClick={() => { setMode('register'); setLoginError(null); setRegisterErrors([]); setForgotError(null); }}
+            onClick={() => {
+              resetAllErrors();
+              setMode('register');
+            }}
             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
               mode === 'register'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
@@ -269,6 +504,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {!isLandingPage && (
           <button
+            type="button"
             onClick={onClose}
             className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             aria-label="Schließen"
@@ -280,13 +516,267 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       {/* Modal / Card Body */}
       <div className="p-6 sm:p-7 overflow-y-auto space-y-5">
-        {mode === 'forgot' ? (
-          /* Forgot Password Mode */
+        {mode === 'reset-confirm' ? (
+          /* Step 3: Custom In-App Password Reset Confirmation Form */
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <button
                 type="button"
-                onClick={() => { setMode('login'); setForgotError(null); setForgotSuccess(null); }}
+                onClick={() => {
+                  onClearResetParams?.();
+                  resetAllErrors();
+                  setMode('login');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-red-700 hover:text-red-900 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Zurück zum Login</span>
+              </button>
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                Neues Passwort
+              </span>
+            </div>
+
+            <div>
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white leading-snug flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-red-700 shrink-0" />
+                <span>Neues Passwort festlegen</span>
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                {resetValidatingCode
+                  ? 'Prüfe Zurücksetzen-Link...'
+                  : resetEmailDisplay
+                    ? `Vergib jetzt ein neues Passwort für ${resetEmailDisplay}.`
+                    : 'Bitte vergib jetzt dein neues Passwort (mindestens 6 Zeichen).'}
+              </p>
+            </div>
+
+            {resetError && (
+              <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300 rounded-xl text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{resetError}</span>
+              </div>
+            )}
+
+            {resetSuccess ? (
+              <div className="space-y-3">
+                <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl text-xs flex items-center gap-2 font-medium">
+                  <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>{resetSuccess}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetAllErrors();
+                    setMode('login');
+                  }}
+                  className="w-full py-2.5 px-4 text-xs font-bold text-white bg-red-700 hover:bg-red-800 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>Jetzt zum Login</span>
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleConfirmResetSubmit} noValidate className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                    Neues Passwort *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="password"
+                      required
+                      minLength={MIN_NEW_PASSWORD_LENGTH}
+                      placeholder={`Mindestens ${MIN_NEW_PASSWORD_LENGTH} Zeichen`}
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      style={{ fontSize: '16px' }}
+                      className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                    Neues Passwort wiederholen *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="password"
+                      required
+                      minLength={MIN_NEW_PASSWORD_LENGTH}
+                      placeholder="Neues Passwort bestätigen"
+                      value={resetConfirmPassword}
+                      onChange={(e) => setResetConfirmPassword(e.target.value)}
+                      style={{ fontSize: '16px' }}
+                      className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full py-2.5 px-4 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer mt-2"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{isSubmitting ? 'Speichere...' : 'Neues Passwort speichern'}</span>
+                </button>
+              </form>
+            )}
+          </div>
+        ) : mode === 'claim-passwordless' && claimContext ? (
+          /* Transition 2b: Legacy profile without stored password */
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={handleCancelVerificationToLogin}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-red-700 hover:text-red-900 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Zurück zum Login</span>
+              </button>
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                Konto aktivieren
+              </span>
+            </div>
+
+            <div>
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white leading-snug flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-red-700 shrink-0" />
+                <span>Passwort festlegen & E-Mail bestätigen</span>
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                Für das Profil <strong>{claimContext.name}</strong> ({claimContext.email}) war noch kein Passwort hinterlegt. Vergib ein neues Passwort und bestätige deine E-Mail-Adresse über den zugesandten Link.
+              </p>
+            </div>
+
+            {claimError && (
+              <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300 rounded-xl text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{claimError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleClaimPasswordlessSubmit} noValidate className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                  Neues Passwort (mind. {MIN_NEW_PASSWORD_LENGTH} Zeichen) *
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={MIN_NEW_PASSWORD_LENGTH}
+                  placeholder={`Mindestens ${MIN_NEW_PASSWORD_LENGTH} Zeichen`}
+                  value={claimPassword}
+                  onChange={(e) => setClaimPassword(e.target.value)}
+                  style={{ fontSize: '16px' }}
+                  className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                  Neues Passwort wiederholen *
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={MIN_NEW_PASSWORD_LENGTH}
+                  placeholder="Passwort bestätigen"
+                  value={claimConfirmPassword}
+                  onChange={(e) => setClaimConfirmPassword(e.target.value)}
+                  style={{ fontSize: '16px' }}
+                  className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full py-2.5 px-4 text-xs font-bold text-white bg-red-700 hover:bg-red-800 disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>{isSubmitting ? 'Sende Bestätigung...' : 'Passwort festlegen & Bestätigungsmail senden'}</span>
+              </button>
+            </form>
+          </div>
+        ) : mode === 'verify-email' && claimContext ? (
+          /* Transition 2b Step 2: Email Verification Wait Screen */
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={handleCancelVerificationToLogin}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-red-700 hover:text-red-900 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Abbrechen & abmelden</span>
+              </button>
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                E-Mail bestätigen
+              </span>
+            </div>
+
+            <div className="p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl space-y-2">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Mail className="w-5 h-5 text-amber-700 shrink-0" />
+                <span>Bestätigungs-E-Mail prüfen</span>
+              </h3>
+              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                Wir haben eine Bestätigungsmail an <strong>{claimContext.email}</strong> gesendet. Erst nach bestätigter E-Mail-Adresse wird dein Konto mit dem Profil von <strong>{claimContext.name}</strong> verknüpft.
+              </p>
+            </div>
+
+            {verifyError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{verifyError}</span>
+              </div>
+            )}
+
+            {verifyMessage && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2">
+                <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{verifyMessage}</span>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleCheckEmailVerified}
+                className="w-full py-2.5 px-4 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                <span>{isSubmitting ? 'Prüfe Bestätigung...' : 'Ich habe meine E-Mail bestätigt'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleResendVerification}
+                className="w-full py-2 px-4 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Bestätigungsmail erneut senden</span>
+              </button>
+            </div>
+          </div>
+        ) : mode === 'forgot' ? (
+          /* Forgot Password Mode (Firebase sendPasswordResetEmail) */
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  resetAllErrors();
+                  setMode('login');
+                }}
                 className="inline-flex items-center gap-1.5 text-xs font-bold text-red-700 hover:text-red-900 cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
@@ -298,17 +788,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
 
             <div>
-              <h3 className="text-lg font-bold text-slate-900 leading-snug flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white leading-snug flex items-center gap-2">
                 <KeyRound className="w-5 h-5 text-red-700 shrink-0" />
                 <span>Passwort per E-Mail zurücksetzen</span>
               </h3>
-              <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                Falls du dein Passwort vergessen hast, kannst du es hier mit deiner hinterlegten E-Mail-Adresse im Notfall zurücksetzen und sofort neu vergeben.
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                Gib deine registrierte E-Mail-Adresse (oder deinen Namen) ein. Wir senden dir eine E-Mail mit einem Link: Lege dein neues Passwort auf der Seite aus der E-Mail fest und melde dich danach in der App ganz normal damit an.
               </p>
             </div>
 
             {forgotError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2">
+              <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300 rounded-xl text-xs flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
                 <span>{forgotError}</span>
               </div>
@@ -318,7 +808,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl text-xs space-y-1">
                 <div className="flex items-center gap-2 font-bold text-emerald-800">
                   <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Rücksetz-Freigabe erteilt</span>
+                  <span>E-Mail zum Zurücksetzen versendet</span>
                 </div>
                 <p className="text-[11px] text-emerald-700 leading-relaxed">
                   {forgotSuccess}
@@ -326,135 +816,44 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             )}
 
-            {forgotStep === 'request' ? (
-              <form onSubmit={handleForgotRequestSubmit} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Deine registrierte E-Mail-Adresse *
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="email"
-                      required
-                      placeholder="name@karneval-bruchsal.de"
-                      value={forgotEmail}
-                      onChange={(e) => setForgotEmail(e.target.value)}
-                      style={{ fontSize: '16px' }}
-                      className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
-                    />
-                  </div>
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Die E-Mail-Adresse, mit der du im Narrenkreis Bruchsal registriert bist.
-                  </p>
+            <form onSubmit={handleForgotRequestSubmit} noValidate className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                  Deine registrierte E-Mail-Adresse (oder Name) *
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    placeholder="name@karneval-bruchsal.de"
+                    value={forgotIdentifier}
+                    onChange={(e) => setForgotIdentifier(e.target.value)}
+                    style={{ fontSize: '16px' }}
+                    className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                  />
                 </div>
-
-                <button
-                  type="submit"
-                  className="w-full py-2.5 px-4 text-xs font-bold text-white bg-red-700 hover:bg-red-800 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <KeyRound className="w-4 h-4" />
-                  <span>Passwort-Rücksetzung anfordern</span>
-                </button>
-              </form>
-            ) : (
-              /* Step 2: Set New Password Form + Email Action */
-              <div className="space-y-4">
-                {foundUserForReset && (
-                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-10 h-10 rounded-lg bg-white border border-slate-200 p-1 flex items-center justify-center shrink-0">
-                        <ClubLogo club={resetClub} size="sm" />
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-xs font-bold text-slate-900 block truncate">
-                          {foundUserForReset.name}
-                        </span>
-                        <span className="text-[11px] text-slate-500 block truncate">
-                          {resetClub?.name || 'Narrenkreis Bruchsal'} · {foundUserForReset.positionInClub || 'Mitglied'}
-                        </span>
-                      </div>
-                    </div>
-                    <span className="text-[11px] font-mono font-bold bg-red-100 text-red-800 px-2 py-0.5 rounded border border-red-200 shrink-0">
-                      Code: {resetCode}
-                    </span>
-                  </div>
-                )}
-
-                {/* Email Client mailto button */}
-                {foundUserForReset && (
-                  <a
-                    href={`mailto:${foundUserForReset.email}?subject=${encodeURIComponent(
-                      'Passwort-Rücksetzung Narrenkreis Bruchsal'
-                    )}&body=${encodeURIComponent(
-                      `Hallo ${foundUserForReset.name},\n\ndein Notfall-Rücksetzcode für das Narrenkreis-Portal lautet: ${resetCode}\n\nE-Mail: ${foundUserForReset.email}\nVerein: ${resetClub?.name || 'Narrenkreis Bruchsal'}\n\nDu kannst jetzt direkt im Portal ein neues Passwort festlegen.\n\nMit närrischen Grüßen,\nNarrenkreis Bruchsal`
-                    )}`}
-                    className="w-full py-2 px-3 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Mail className="w-3.5 h-3.5 text-slate-600" />
-                    <span>Bestätigung in E-Mail-Programm öffnen (mailto)</span>
-                    <ExternalLink className="w-3 h-3 text-slate-400" />
-                  </a>
-                )}
-
-                {/* New Password Form */}
-                <form onSubmit={handlePasswordResetSubmit} className="space-y-3 pt-1">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Neues Passwort *
-                    </label>
-                    <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="password"
-                        required
-                        placeholder="Mindestens 4 Zeichen"
-                        value={newPasswordForReset}
-                        onChange={(e) => setNewPasswordForReset(e.target.value)}
-                        style={{ fontSize: '16px' }}
-                        className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Neues Passwort wiederholen *
-                    </label>
-                    <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="password"
-                        required
-                        placeholder="Neues Passwort bestätigen"
-                        value={confirmPasswordForReset}
-                        onChange={(e) => setConfirmPasswordForReset(e.target.value)}
-                        style={{ fontSize: '16px' }}
-                        className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="w-full py-2.5 px-4 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer mt-2"
-                  >
-                    <Check className="w-4 h-4" />
-                    <span>Neues Passwort speichern & anmelden</span>
-                  </button>
-                </form>
               </div>
-            )}
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full py-2.5 px-4 text-xs font-bold text-white bg-red-700 hover:bg-red-800 disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{isSubmitting ? 'Sende E-Mail...' : 'Link zum Zurücksetzen senden'}</span>
+              </button>
+            </form>
           </div>
         ) : mode === 'login' ? (
           /* Login Mode */
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
+          <form onSubmit={handleLoginSubmit} noValidate className="space-y-4">
             <div>
               <h3 className="text-lg font-bold text-slate-900 dark:text-white leading-snug">
                 Mitglieds-Login
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Melde dich mit deiner E-Mail-Adresse an, um Beiträge zu erstellen, E-Mails zu schreiben und dich für Ausflüge anzumelden.
+                Melde dich mit deiner E-Mail-Adresse (oder deinem Namen) und deinem Passwort an.
               </p>
             </div>
 
@@ -476,8 +875,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     type="text"
                     required
                     placeholder="z.B. name@karneval-bruchsal.de"
-                    value={loginEmail}
-                    onChange={(e) => setLoginEmail(e.target.value)}
+                    value={loginIdentifier}
+                    onChange={(e) => setLoginIdentifier(e.target.value)}
                     style={{ fontSize: '16px' }}
                     className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
                   />
@@ -492,11 +891,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      resetAllErrors();
+                      setForgotIdentifier(loginIdentifier);
                       setMode('forgot');
-                      setForgotEmail(loginEmail);
-                      setForgotError(null);
-                      setForgotSuccess(null);
-                      setForgotStep('request');
                     }}
                     className="text-[11px] font-semibold text-red-700 dark:text-red-400 hover:text-red-900 dark:hover:text-red-300 hover:underline cursor-pointer flex items-center gap-1"
                   >
@@ -508,6 +905,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="password"
+                    required
                     placeholder="Passwort eingeben"
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
@@ -520,17 +918,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             <button
               type="submit"
-              className="w-full py-2.5 px-4 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer mt-2"
+              disabled={isSubmitting}
+              className="w-full py-2.5 px-4 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer mt-2"
             >
               <LogIn className="w-4 h-4" />
-              <span>Jetzt anmelden</span>
+              <span>{isSubmitting ? 'Prüfe Anmeldung...' : 'Jetzt anmelden'}</span>
             </button>
 
-            <div className="text-center pt-3 border-t border-slate-100 mt-4 space-y-2">
+            <div className="text-center pt-3 border-t border-slate-100 dark:border-slate-800 mt-4 space-y-2">
               <button
                 type="button"
-                onClick={() => setMode('register')}
-                className="text-xs text-red-700 hover:underline font-semibold cursor-pointer block w-full text-center"
+                onClick={() => {
+                  resetAllErrors();
+                  setMode('register');
+                }}
+                className="text-xs text-red-700 dark:text-red-400 hover:underline font-semibold cursor-pointer block w-full text-center"
               >
                 Noch kein Konto? Hier als neues Mitglied registrieren
               </button>
@@ -538,12 +940,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </form>
         ) : (
           /* Register Mode */
-          <form onSubmit={handleRegisterSubmit} className="space-y-4">
+          <form onSubmit={handleRegisterSubmit} noValidate className="space-y-4">
             <div>
-              <h3 className="text-lg font-bold text-slate-900 leading-snug">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white leading-snug">
                 Neues Mitgliedskonto registrieren
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Pflichtfelder gemäß Vereinssatzung des Narrenkreis Bruchsal.
               </p>
             </div>
@@ -569,11 +971,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </div>
                 )}
 
-                {/* Profile fields */}
                 <div className="space-y-3">
-                  {/* Name */}
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
                       Vollständiger Name *
                     </label>
                     <input
@@ -583,13 +983,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       style={{ fontSize: '16px' }}
-                      className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                      className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
                     />
                   </div>
 
-                  {/* Email */}
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
                       E-Mail-Adresse *
                     </label>
                     <input
@@ -599,13 +998,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       style={{ fontSize: '16px' }}
-                      className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                      className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
                     />
                   </div>
 
-                  {/* 1. Mobile */}
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
                       Handynummer (Mobiltelefon) *
                     </label>
                     <div className="relative">
@@ -617,14 +1015,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         value={mobile}
                         onChange={(e) => setMobile(e.target.value)}
                         style={{ fontSize: '16px' }}
-                        className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                        className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
                       />
                     </div>
                   </div>
 
-                  {/* 2. Mobile (optional) */}
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
                       Zweite Handynummer (Weiteres Mobiltelefon, optional)
                     </label>
                     <div className="relative">
@@ -635,23 +1032,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         value={secondaryMobile}
                         onChange={(e) => setSecondaryMobile(e.target.value)}
                         style={{ fontSize: '16px' }}
-                        className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                        className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
                       />
                     </div>
                   </div>
 
-                  {/* Club selection - iOS-optimized with search, large touch target & full club names */}
                   <ClubSelector
                     selectedClubId={clubId}
                     clubs={clubs}
                     onChange={setClubId}
                     label="Auswahl vom Verein (per Dropdown / Suche)"
-                    helperText="Tippe auf den Verein, um aus allen 22 Mitgliedsvereinen bequem per Suchfeld oder Liste auszuwählen."
+                    helperText="Tippe auf den Verein, um aus allen Mitgliedsvereinen bequem per Suchfeld oder Liste auszuwählen."
                   />
 
-                  {/* Position in Club */}
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
                       Position in dem Verein *
                     </label>
                     <input
@@ -661,45 +1056,45 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       value={positionInClub}
                       onChange={(e) => setPositionInClub(e.target.value)}
                       style={{ fontSize: '16px' }}
-                      className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                      className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
                     />
                   </div>
 
-                  {/* Passwords */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Passwort *
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                        Passwort (mind. {MIN_NEW_PASSWORD_LENGTH} Zeichen) *
                       </label>
                       <input
                         type="password"
                         required
-                        placeholder="Mind. 4 Zeichen"
+                        minLength={MIN_NEW_PASSWORD_LENGTH}
+                        placeholder={`Mind. ${MIN_NEW_PASSWORD_LENGTH} Zeichen`}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         style={{ fontSize: '16px' }}
-                        className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                        className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
                       />
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
                         Passwort wiederholen *
                       </label>
                       <input
                         type="password"
                         required
+                        minLength={MIN_NEW_PASSWORD_LENGTH}
                         placeholder="Passwort bestätigen"
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         style={{ fontSize: '16px' }}
-                        className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                        className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
                       />
                     </div>
                   </div>
 
-                  {/* Mandatory Consent Checkbox for Impressum & Datenschutz */}
-                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                  <div className="p-3.5 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl space-y-2">
                     <label className="flex items-start gap-2.5 cursor-pointer">
                       <input
                         type="checkbox"
@@ -708,20 +1103,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         onChange={(e) => setConsentTerms(e.target.checked)}
                         className="mt-0.5 rounded text-red-600 focus:ring-red-500 w-4 h-4 cursor-pointer"
                       />
-                      <span className="text-xs text-slate-700 leading-snug">
+                      <span className="text-xs text-slate-700 dark:text-slate-300 leading-snug">
                         Ich habe das{' '}
                         <button
                           type="button"
-                          onClick={(e) => { e.preventDefault(); onOpenLegal('impressum'); }}
-                          className="text-red-700 underline font-semibold hover:text-red-900 inline"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            onOpenLegal('impressum');
+                          }}
+                          className="text-red-700 dark:text-red-400 underline font-semibold hover:text-red-900 inline"
                         >
                           Impressum
                         </button>{' '}
                         und die{' '}
                         <button
                           type="button"
-                          onClick={(e) => { e.preventDefault(); onOpenLegal('datenschutz'); }}
-                          className="text-red-700 underline font-semibold hover:text-red-900 inline"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            onOpenLegal('datenschutz');
+                          }}
+                          className="text-red-700 dark:text-red-400 underline font-semibold hover:text-red-900 inline"
                         >
                           Datenschutzerklärung
                         </button>{' '}
@@ -733,16 +1134,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                 <button
                   type="submit"
-                  className="w-full py-2.5 px-4 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer mt-3"
+                  disabled={isSubmitting}
+                  className="w-full py-2.5 px-4 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer mt-3"
                 >
                   <UserPlus className="w-4 h-4" />
-                  <span>Mitgliedskonto verbindlich anlegen</span>
+                  <span>{isSubmitting ? 'Konto wird angelegt...' : 'Mitgliedskonto verbindlich anlegen'}</span>
                 </button>
 
                 <div className="text-center pt-2">
                   <button
                     type="button"
-                    onClick={() => setMode('login')}
+                    onClick={() => {
+                      resetAllErrors();
+                      setMode('login');
+                    }}
                     className="text-xs text-slate-500 hover:text-slate-800 font-medium cursor-pointer"
                   >
                     Bereits registriert? Hier anmelden

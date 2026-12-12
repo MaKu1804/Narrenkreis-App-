@@ -1,50 +1,336 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Global default-deny fallback
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ================= COMMON HELPERS =================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
     function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isLoginNameKey(id) {
       return id is string && id.size() > 0 && id.size() <= 128;
     }
 
-    match /clubs/{clubId} {
-      allow read: if true;
-      allow write: if isValidId(clubId);
+    function noPasswordField(data) {
+      return !('password' in data);
     }
 
-    match /users/{userId} {
-      allow read: if true;
-      allow write: if isValidId(userId);
+    function hasMemberMapping() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/members/$(request.auth.uid));
     }
 
-    match /protocols/{protocolId} {
-      allow read: if true;
-      allow write: if isValidId(protocolId);
+    function myProfileId() {
+      return get(/databases/$(database)/documents/members/$(request.auth.uid)).data.profileId;
     }
 
-    match /forumPosts/{postId} {
-      allow read: if true;
-      allow write: if isValidId(postId);
+    function hasProfile() {
+      return hasMemberMapping()
+        && myProfileId() is string
+        && exists(/databases/$(database)/documents/users/$(myProfileId()));
     }
 
-    match /excursions/{excursionId} {
-      allow read: if true;
-      allow write: if isValidId(excursionId);
+    function isMember() {
+      return hasProfile();
     }
 
-    match /sentEmails/{emailId} {
-      allow read: if true;
-      allow write: if isValidId(emailId);
+    function myProfile() {
+      return get(/databases/$(database)/documents/users/$(myProfileId())).data;
+    }
+
+    function isPraesidium() {
+      return isMember()
+        && ('praesidiumRole' in myProfile())
+        && myProfile().praesidiumRole in [
+          'Narrenkreis Präsident',
+          'Narrenkreis Vizepräsident',
+          'Narrenkreis Kassier',
+          'Narrenkreis Schriftführerin'
+        ];
+    }
+
+    function isVereinigungRole() {
+      return isMember()
+        && ('vereinigungRole' in myProfile())
+        && myProfile().vereinigungRole in [
+          'Vereinigung Baden-Pfalz Vertretung 1',
+          'Vereinigung Baden-Pfalz Vertretung 2'
+        ];
+    }
+
+    function canAccessVereinigung() {
+      return isPraesidium() || isVereinigungRole();
+    }
+
+    function roleVal(data, field) {
+      return (field in data) ? data[field] : null;
+    }
+
+    function isRoleUnchanged(field) {
+      return roleVal(incoming(), field) == roleVal(existing(), field);
+    }
+
+    function hasNoPrivilegedRoleOnCreate(data) {
+      return roleVal(data, 'praesidiumRole') == null
+        && roleVal(data, 'vereinigungRole') == null
+        && (!('isPraesident' in data) || data.isPraesident == false)
+        && (!('isZugmarschall' in data) || data.isZugmarschall == false);
+    }
+
+    function emailMatchesAuth(emailValue) {
+      return isSignedIn()
+        && emailValue is string
+        && (
+          ('email' in request.auth.token && request.auth.token.email is string && emailValue.lower() == request.auth.token.email.lower())
+          || (isMember() && 'email' in myProfile() && myProfile().email is string && emailValue.lower() == myProfile().email.lower())
+        );
+    }
+
+    // ================= DOMAIN VALIDATORS =================
+
+    function isValidClub(data) {
+      return data.keys().hasAll(['id', 'name', 'shortName', 'category', 'logo', 'color', 'description', 'memberCount', 'establishedYear'])
+        && data.keys().hasOnly([
+          'id', 'name', 'shortName', 'category', 'logo', 'color', 'secondaryColor',
+          'description', 'memberCount', 'establishedYear', 'location', 'clubhouseAddress', 'website'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 200
+        && data.shortName is string && data.shortName.size() > 0 && data.shortName.size() <= 100
+        && data.category is string && data.category.size() > 0 && data.category.size() <= 100
+        && data.logo is string && data.logo.size() <= 980000
+        && data.color is string && data.color.size() > 0 && data.color.size() <= 40
+        && (!('secondaryColor' in data) || (data.secondaryColor is string && data.secondaryColor.size() <= 40))
+        && data.description is string && data.description.size() <= 4000
+        && data.memberCount is int && data.memberCount >= 0 && data.memberCount <= 100000
+        && data.establishedYear is int && data.establishedYear >= 1500 && data.establishedYear <= 2100
+        && (!('location' in data) || (data.location is string && data.location.size() <= 160))
+        && (!('clubhouseAddress' in data) || (data.clubhouseAddress is string && data.clubhouseAddress.size() <= 300))
+        && (!('website' in data) || (data.website is string && data.website.size() <= 500));
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'clubId'])
+        && data.keys().hasOnly([
+          'id', 'name', 'email', 'mobile', 'secondaryMobile', 'clubId', 'positionInClub',
+          'address', 'phone', 'landline', 'praesidiumRole', 'vereinigungRole',
+          'isPraesident', 'isZugmarschall', 'avatar', 'bio', 'joinedDate',
+          'authUid', 'hasAcceptedTerms', 'termsAcceptedDate'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 160
+        && data.email is string && data.email.size() > 0 && data.email.size() <= 254
+        && (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 80))
+        && (!('secondaryMobile' in data) || (data.secondaryMobile is string && data.secondaryMobile.size() <= 80))
+        && data.clubId is string && data.clubId.size() <= 128
+        && (!('positionInClub' in data) || (data.positionInClub is string && data.positionInClub.size() <= 160))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 300))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 80))
+        && (!('landline' in data) || (data.landline is string && data.landline.size() <= 80))
+        && (!('praesidiumRole' in data) || data.praesidiumRole == null || data.praesidiumRole in [
+          'Narrenkreis Präsident',
+          'Narrenkreis Vizepräsident',
+          'Narrenkreis Kassier',
+          'Narrenkreis Schriftführerin'
+        ])
+        && (!('vereinigungRole' in data) || data.vereinigungRole == null || data.vereinigungRole in [
+          'Vereinigung Baden-Pfalz Vertretung 1',
+          'Vereinigung Baden-Pfalz Vertretung 2'
+        ])
+        && (!('isPraesident' in data) || data.isPraesident is bool)
+        && (!('isZugmarschall' in data) || data.isZugmarschall is bool)
+        && (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 900000))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 3000))
+        && (!('joinedDate' in data) || (data.joinedDate is string && data.joinedDate.size() <= 64))
+        && (!('authUid' in data) || (data.authUid is string && data.authUid.size() > 0 && data.authUid.size() <= 128))
+        && (!('hasAcceptedTerms' in data) || data.hasAcceptedTerms is bool)
+        && (!('termsAcceptedDate' in data) || (data.termsAcceptedDate is string && data.termsAcceptedDate.size() <= 64));
+    }
+
+    function isValidMemberMapping(data) {
+      return data.keys().hasAll(['profileId'])
+        && data.keys().hasOnly(['profileId'])
+        && data.profileId is string && data.profileId.size() > 0 && data.profileId.size() <= 128;
+    }
+
+    function isValidLoginNameMapping(data) {
+      return data.keys().hasAll(['email'])
+        && data.keys().hasOnly(['email'])
+        && data.email is string && data.email.size() > 2 && data.email.size() <= 254;
+    }
+
+    function isValidFileChunk(data) {
+      return data.keys().hasAll(['chunkIndex', 'data'])
+        && data.keys().hasOnly(['chunkIndex', 'data'])
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 20000
+        && data.data is string && data.data.size() > 0 && data.data.size() <= 800000;
+    }
+
+    function isValidFileMetadata(data) {
+      return data.keys().hasAll([
+          'id', 'parentCollection', 'parentId', 'fileName', 'fileType',
+          'fileSize', 'chunkCount', 'ownerUserId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'parentCollection', 'parentId', 'fileName', 'fileType',
+          'fileSize', 'chunkCount', 'ownerUserId', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.parentCollection in ['protocols', 'vereinigungEntries']
+        && data.parentId is string && data.parentId.size() > 0 && data.parentId.size() <= 128
+        && data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 260
+        && data.fileType is string && data.fileType.size() <= 180
+        && data.fileSize is int && data.fileSize >= 0
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 20000
+        && data.ownerUserId is string && data.ownerUserId.size() <= 128
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function canManageStoredFileParent(parentCollection, parentId) {
+      return isMember()
+        && isValidId(parentId)
+        && (
+          (
+            parentCollection == 'protocols'
+            && exists(/databases/$(database)/documents/protocols/$(parentId))
+            && (
+              isPraesidium()
+              || get(/databases/$(database)/documents/protocols/$(parentId)).data.uploadedByUserId == myProfileId()
+            )
+          )
+          || (
+            parentCollection == 'vereinigungEntries'
+            && canAccessVereinigung()
+            && exists(/databases/$(database)/documents/vereinigungEntries/$(parentId))
+          )
+        );
+    }
+
+    function isValidProtocol(data) {
+      return data.keys().hasAll(['id', 'title', 'date', 'meetingType', 'fileName', 'fileSize', 'fileType', 'uploadedByUserId', 'uploadedByUserName', 'uploadedAt'])
+        && data.keys().hasOnly([
+          'id', 'title', 'date', 'meetingType', 'description',
+          'fileId', 'fileName', 'fileSize', 'fileType', 'fileData', 'chunkCount',
+          'uploadedByUserId', 'uploadedByUserName', 'uploadedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.date is string && data.date.size() > 0 && data.date.size() <= 32
+        && data.meetingType in ['Narrenkreissitzung', 'Jahreshauptversammlung']
+        && (!('description' in data) || (data.description is string && data.description.size() <= 3000))
+        && (!('fileId' in data) || (data.fileId is string && data.fileId.size() > 0 && data.fileId.size() <= 128))
+        && data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 260
+        && data.fileSize is int && data.fileSize >= 0
+        && data.fileType is string && data.fileType.size() <= 180
+        && (!('fileData' in data) || (data.fileData is string && data.fileData.size() <= 980000))
+        && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 20000))
+        && (
+          ('fileId' in data && data.fileId is string && data.fileId.size() > 0)
+          || ('fileData' in data && data.fileData is string && data.fileData.size() > 0)
+          || ('chunkCount' in data && data.chunkCount is int && data.chunkCount > 0)
+        )
+        && data.uploadedByUserId is string && data.uploadedByUserId.size() > 0 && data.uploadedByUserId.size() <= 128
+        && data.uploadedByUserName is string && data.uploadedByUserName.size() > 0 && data.uploadedByUserName.size() <= 128
+        && data.uploadedAt is string && data.uploadedAt.size() > 0 && data.uploadedAt.size() <= 64;
+    }
+
+    function isValidForumPost(data) {
+      return data.keys().hasAll(['id', 'title', 'content', 'category', 'authorId', 'authorName', 'authorClubId', 'createdAt', 'upvotes', 'ratings', 'comments'])
+        && data.keys().hasOnly([
+          'id', 'title', 'content', 'category', 'authorId', 'authorName', 'authorClubId',
+          'createdAt', 'upvotes', 'ratings', 'poll', 'comments'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.content is string && data.content.size() > 0 && data.content.size() <= 10000
+        && data.category in ['Allgemein', 'Narrenkreis-News', 'Umfrage']
+        && data.authorId is string && data.authorId.size() > 0 && data.authorId.size() <= 128
+        && data.authorName is string && data.authorName.size() > 0 && data.authorName.size() <= 128
+        && data.authorClubId is string && data.authorClubId.size() <= 128
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && data.upvotes is list && data.upvotes.size() <= 500
+        && data.ratings is list && data.ratings.size() <= 500
+        && data.comments is list && data.comments.size() <= 300
+        && (!('poll' in data) || (data.poll is map && data.poll.keys().hasAll(['question', 'options']) && data.poll.question is string && data.poll.options is list && data.poll.options.size() >= 2 && data.poll.options.size() <= 10));
+    }
+
+    function isValidExcursion(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'date', 'time', 'locationName', 'meetingPointDetails',
+          'coordinates', 'category', 'comment', 'organizerId', 'organizerName',
+          'organizerClubId', 'maxParticipants', 'registrations'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'date', 'time', 'endTime', 'locationName', 'meetingPointDetails',
+          'coordinates', 'category', 'comment', 'organizerId', 'organizerName',
+          'organizerClubId', 'maxParticipants', 'registrations'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.date is string && data.date.size() > 0 && data.date.size() <= 32
+        && data.time is string && data.time.size() > 0 && data.time.size() <= 16
+        && (!('endTime' in data) || (data.endTime is string && data.endTime.size() <= 16))
+        && data.locationName is string && data.locationName.size() > 0 && data.locationName.size() <= 200
+        && data.meetingPointDetails is string && data.meetingPointDetails.size() <= 1000
+        && data.coordinates is map && data.coordinates.keys().hasAll(['lat', 'lng'])
+        && data.coordinates.lat is number && data.coordinates.lng is number
+        && data.category is string && data.category.size() > 0 && data.category.size() <= 80
+        && data.comment is string && data.comment.size() <= 2000
+        && data.organizerId is string && data.organizerId.size() > 0 && data.organizerId.size() <= 128
+        && data.organizerName is string && data.organizerName.size() > 0 && data.organizerName.size() <= 128
+        && data.organizerClubId is string && data.organizerClubId.size() <= 128
+        && data.maxParticipants is int && data.maxParticipants >= 0 && data.maxParticipants <= 10000
+        && data.registrations is list && data.registrations.size() <= 500;
+    }
+
+    function isValidSentEmail(data) {
+      return data.keys().hasAll(['id', 'fromName', 'fromEmail', 'recipientType', 'recipientDisplay', 'recipientEmails', 'subject', 'body', 'sentAt'])
+        && data.keys().hasOnly([
+          'id', 'senderUserId', 'fromName', 'fromEmail', 'recipientType',
+          'targetId', 'recipientDisplay', 'recipientEmails', 'subject', 'body', 'sentAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && (!('senderUserId' in data) || (data.senderUserId is string && data.senderUserId.size() > 0 && data.senderUserId.size() <= 128))
+        && data.fromName is string && data.fromName.size() > 0 && data.fromName.size() <= 200
+        && data.fromEmail is string && data.fromEmail.size() > 0 && data.fromEmail.size() <= 254
+        && data.recipientType in ['person', 'multiple', 'club', 'all', 'verteiler_praesident', 'verteiler_zugmarschall']
+        && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 4000))
+        && data.recipientDisplay is string && data.recipientDisplay.size() <= 2000
+        && data.recipientEmails is list && data.recipientEmails.size() <= 500
+        && data.subject is string && data.subject.size() > 0 && data.subject.size() <= 300
+        && data.body is string && data.body.size() > 0 && data.body.size() <= 30000
+        && data.sentAt is string && data.sentAt.size() > 0 && data.sentAt.size() <= 64;
     }
 
     function isValidVereinigungEntry(data) {
       return data.keys().hasAll(['id', 'type', 'title', 'content', 'date', 'authorId', 'authorName', 'createdAt'])
         && data.keys().hasOnly([
           'id', 'type', 'title', 'content', 'date', 'category',
-          'clubId', 'clubName', 'status', 'linkUrl',
-          'attachmentName', 'attachmentSize', 'attachmentType', 'attachmentData',
+          'clubId', 'clubName', 'status', 'linkUrl', 'fileId',
+          'attachmentName', 'attachmentSize', 'attachmentType',
           'officeRole', 'newHolderName', 'newHolderAddress', 'newHolderEmail', 'newHolderPhone',
           'predecessorName', 'notifiedEmails', 'comments',
           'authorId', 'authorName', 'createdAt', 'updatedAt'
         ])
+        && !('attachmentData' in data)
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128
         && data.type in ['news', 'aenderungsmitteilung']
         && data.title is string && data.title.size() > 0 && data.title.size() <= 200
@@ -58,10 +344,10 @@ service cloud.firestore {
         && (!('clubName' in data) || (data.clubName is string && data.clubName.size() <= 160))
         && (!('status' in data) || data.status in ['Entwurf', 'Gemeldet', 'Bestätigt'])
         && (!('linkUrl' in data) || (data.linkUrl is string && data.linkUrl.size() <= 500))
+        && (!('fileId' in data) || (data.fileId is string && data.fileId.size() > 0 && data.fileId.size() <= 128))
         && (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 260))
-        && (!('attachmentSize' in data) || (data.attachmentSize is int && data.attachmentSize >= 0 && data.attachmentSize <= 1048576))
+        && (!('attachmentSize' in data) || (data.attachmentSize is int && data.attachmentSize >= 0))
         && (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 180))
-        && (!('attachmentData' in data) || (data.attachmentData is string && data.attachmentData.size() <= 980000))
         && (!('officeRole' in data) || (data.officeRole is string && data.officeRole.size() <= 120))
         && (!('newHolderName' in data) || (data.newHolderName is string && data.newHolderName.size() <= 160))
         && (!('newHolderAddress' in data) || (data.newHolderAddress is string && data.newHolderAddress.size() <= 240))
@@ -71,12 +357,6 @@ service cloud.firestore {
         && (!('notifiedEmails' in data) || (data.notifiedEmails is list && data.notifiedEmails.size() <= 30 && (data.notifiedEmails.size() == 0 || (data.notifiedEmails[0] is string && data.notifiedEmails[0].size() <= 160))))
         && (!('comments' in data) || (data.comments is list && data.comments.size() <= 200 && (data.comments.size() == 0 || (data.comments[0] is map && data.comments[0].keys().hasAll(['id', 'authorId', 'authorName', 'content', 'createdAt']) && data.comments[0].id is string && data.comments[0].authorId is string && data.comments[0].authorName is string && data.comments[0].content is string && data.comments[0].content.size() > 0 && data.comments[0].content.size() <= 2000 && data.comments[0].createdAt is string))))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
-    }
-
-    match /vereinigungEntries/{entryId} {
-      allow read: if true;
-      allow create, update: if isValidId(entryId) && isValidVereinigungEntry(request.resource.data);
-      allow delete: if isValidId(entryId);
     }
 
     function isValidVereinigungSettings(data) {
@@ -90,18 +370,600 @@ service cloud.firestore {
         && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 128));
     }
 
-    match /vereinigungSettings/{settingId} {
-      allow read: if true;
-      allow create, update: if isValidId(settingId) && isValidVereinigungSettings(request.resource.data);
-      allow delete: if isValidId(settingId);
+    function isValidOzmForumPost(data) {
+      return data.keys().hasAll(['id', 'title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'upvotes', 'ratings', 'comments'])
+        && data.keys().hasOnly([
+          'id', 'title', 'content', 'category', 'authorId', 'authorName', 'authorClubId',
+          'createdAt', 'updatedAt', 'images', 'upvotes', 'ratings', 'poll', 'comments'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.content is string && data.content.size() > 0 && data.content.size() <= 10000
+        && data.category in ['Allgemein', 'Zugstrecke & Sicherheit', 'Umfrage', 'Wichtig']
+        && data.authorId is string && data.authorId.size() > 0 && data.authorId.size() <= 128
+        && data.authorName is string && data.authorName.size() > 0 && data.authorName.size() <= 128
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && data.upvotes is list && data.upvotes.size() <= 500
+        && data.ratings is list && data.ratings.size() <= 500
+        && data.comments is list && data.comments.size() <= 300
+        && (!('authorClubId' in data) || (data.authorClubId is string && data.authorClubId.size() <= 128))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('images' in data) || (data.images is list && data.images.size() <= 4 && (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 450000))))
+        && (!('poll' in data) || (data.poll is map && data.poll.keys().hasAll(['question', 'options']) && data.poll.question is string && data.poll.options is list && data.poll.options.size() >= 2 && data.poll.options.size() <= 10));
     }
 
+    function isValidWurfmaterialCatalog(data) {
+      return data.keys().hasAll(['id', 'name', 'contactName', 'fileName', 'fileSize', 'fileType', 'fileData', 'createdByUserId', 'createdByUserName', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'name', 'contactName', 'contactPhone', 'contactEmail', 'notes',
+          'fileName', 'fileSize', 'fileType', 'fileData', 'chunkCount',
+          'createdByUserId', 'createdByUserName', 'createdAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 200
+        && data.contactName is string && data.contactName.size() > 0 && data.contactName.size() <= 160
+        && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 80))
+        && (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 160))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
+        && data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 260
+        && data.fileSize is int && data.fileSize >= 0
+        && data.fileType is string && data.fileType.size() <= 180
+        && data.fileData is string && data.fileData.size() <= 980000
+        && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 20000))
+        && (data.fileData.size() > 0 || ('chunkCount' in data && data.chunkCount is int && data.chunkCount > 0))
+        && data.createdByUserId is string && data.createdByUserId.size() > 0 && data.createdByUserId.size() <= 128
+        && data.createdByUserName is string && data.createdByUserName.size() > 0 && data.createdByUserName.size() <= 128
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64;
+    }
+
+    function isValidTuevAppointment(data) {
+      return data.keys().hasAll(['id', 'date', 'title', 'slots', 'createdByUserId', 'createdByUserName', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'date', 'title', 'location', 'notes', 'slots',
+          'createdByUserId', 'createdByUserName', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.date is string && data.date.size() > 0 && data.date.size() <= 32
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && (!('location' in data) || (data.location is string && data.location.size() <= 200))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
+        && data.slots is list && data.slots.size() >= 1 && data.slots.size() <= 50
+        && data.slots[0] is map && data.slots[0].keys().hasAll(['id', 'time'])
+        && data.slots[0].id is string && data.slots[0].time is string
+        && data.createdByUserId is string && data.createdByUserId.size() > 0 && data.createdByUserId.size() <= 128
+        && data.createdByUserName is string && data.createdByUserName.size() > 0 && data.createdByUserName.size() <= 128
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidTuevSlotFile(data) {
+      return data.keys().hasAll([
+          'id', 'appointmentId', 'slotId', 'docKind', 'fileName', 'fileSize',
+          'fileType', 'fileData', 'uploadedByUserId', 'uploadedByUserName', 'uploadedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'appointmentId', 'slotId', 'docKind', 'fileName', 'fileSize',
+          'fileType', 'fileData', 'chunkCount', 'uploadedByUserId', 'uploadedByUserName', 'uploadedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.appointmentId is string && data.appointmentId.size() > 0 && data.appointmentId.size() <= 128
+        && data.slotId is string && data.slotId.size() > 0 && data.slotId.size() <= 128
+        && data.docKind in ['brauchtumsgutachten', 'verlaengerung']
+        && data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 260
+        && data.fileSize is int && data.fileSize >= 0
+        && data.fileType is string && data.fileType.size() <= 180
+        && data.fileData is string && data.fileData.size() <= 980000
+        && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 20000))
+        && (data.fileData.size() > 0 || ('chunkCount' in data && data.chunkCount is int && data.chunkCount > 0))
+        && data.uploadedByUserId is string && data.uploadedByUserId.size() > 0 && data.uploadedByUserId.size() <= 128
+        && data.uploadedByUserName is string && data.uploadedByUserName.size() > 0 && data.uploadedByUserName.size() <= 128
+        && data.uploadedAt is string && data.uploadedAt.size() > 0 && data.uploadedAt.size() <= 64;
+    }
+
+    function isValidOzmFile(data) {
+      return data.keys().hasAll(['id', 'title', 'mode', 'authorId', 'authorName', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'title', 'mode', 'category', 'description', 'textContent',
+          'fileName', 'fileSize', 'fileType', 'fileData', 'chunkCount',
+          'authorId', 'authorName', 'authorClubId', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.mode in ['created', 'uploaded']
+        && (!('category' in data) || (data.category is string && data.category.size() <= 80))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && (!('textContent' in data) || (data.textContent is string && data.textContent.size() <= 50000))
+        && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 260))
+        && (!('fileSize' in data) || (data.fileSize is int && data.fileSize >= 0))
+        && (!('fileType' in data) || (data.fileType is string && data.fileType.size() <= 180))
+        && (!('fileData' in data) || (data.fileData is string && data.fileData.size() <= 980000))
+        && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 20000))
+        && data.authorId is string && data.authorId.size() > 0 && data.authorId.size() <= 128
+        && data.authorName is string && data.authorName.size() > 0 && data.authorName.size() <= 128
+        && (!('authorClubId' in data) || (data.authorClubId is string && data.authorClubId.size() <= 128))
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isForumPostMemberInteraction() {
+      let diff = incoming().diff(existing());
+      return diff.affectedKeys().hasOnly(['upvotes'])
+        || diff.affectedKeys().hasOnly(['ratings'])
+        || diff.affectedKeys().hasOnly(['comments'])
+        || (
+          'poll' in existing()
+          && existing().poll is map
+          && 'poll' in incoming()
+          && incoming().poll is map
+          && incoming().poll.question == existing().poll.question
+          && incoming().poll.get('isClosed', false) == existing().poll.get('isClosed', false)
+          && incoming().poll.get('allowMultiple', false) == existing().poll.get('allowMultiple', false)
+          && diff.affectedKeys().hasOnly(['poll'])
+        );
+    }
+
+    // ================= COLLECTIONS =================
+
+    // Name-to-email single-document lookup: unauthenticated get permitted, list only for Präsidium
+    match /loginNames/{nameKey} {
+      allow get: if isLoginNameKey(nameKey);
+      allow list: if isPraesidium();
+      allow create, update: if isLoginNameKey(nameKey)
+        && noPasswordField(incoming())
+        && isValidLoginNameMapping(incoming())
+        && (isPraesidium() || emailMatchesAuth(incoming().email));
+      allow delete: if isLoginNameKey(nameKey)
+        && (isPraesidium() || emailMatchesAuth(existing().email));
+    }
+
+    // Mapping Firebase Auth UID -> users profileId
+    match /members/{authUid} {
+      allow get: if isValidId(authUid) && (isPraesidium() || (isSignedIn() && request.auth.uid == authUid));
+      allow list: if isPraesidium();
+      allow create, update: if isValidId(authUid)
+        && noPasswordField(incoming())
+        && isValidMemberMapping(incoming())
+        && (
+          isPraesidium()
+          || (
+            isSignedIn()
+            && request.auth.uid == authUid
+            && exists(/databases/$(database)/documents/users/$(incoming().profileId))
+            && 'authUid' in get(/databases/$(database)/documents/users/$(incoming().profileId)).data
+            && get(/databases/$(database)/documents/users/$(incoming().profileId)).data.authUid == request.auth.uid
+          )
+        );
+      allow delete: if isValidId(authUid) && isPraesidium();
+    }
+
+    // Member clubs directory (Präsidium-only mutations)
+    match /clubs/{clubId} {
+      allow read: if isMember();
+      allow create, update: if isPraesidium()
+        && isValidId(clubId)
+        && noPasswordField(incoming())
+        && isValidClub(incoming())
+        && incoming().id == clubId;
+      allow delete: if isPraesidium() && isValidId(clubId);
+    }
+
+    // Member profiles (self-edit restricted; roles, authUid, foreign profiles Präsidium-only; password field banned)
+    match /users/{userId} {
+      allow read: if isMember()
+        || (isSignedIn() && existing().get('authUid', '') == request.auth.uid);
+      allow create: if isValidId(userId)
+        && noPasswordField(incoming())
+        && isValidUserProfile(incoming())
+        && incoming().id == userId
+        && (
+          isPraesidium()
+          || (
+            isSignedIn()
+            && 'authUid' in incoming()
+            && incoming().authUid == request.auth.uid
+            && hasNoPrivilegedRoleOnCreate(incoming())
+          )
+        );
+      allow update: if isValidId(userId)
+        && noPasswordField(incoming())
+        && isValidUserProfile(incoming())
+        && incoming().id == userId
+        && (
+          isPraesidium()
+          || (
+            isMember()
+            && existing().id == myProfileId()
+            && 'authUid' in existing()
+            && existing().authUid == request.auth.uid
+            && 'authUid' in incoming()
+            && incoming().authUid == existing().authUid
+            && isRoleUnchanged('praesidiumRole')
+            && isRoleUnchanged('vereinigungRole')
+          )
+        );
+      allow delete: if isPraesidium() && isValidId(userId);
+    }
+
+    // Official protocols + chunks (author or Präsidium for edit/delete)
+    match /protocols/{protocolId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && isValidId(protocolId)
+        && noPasswordField(incoming())
+        && isValidProtocol(incoming())
+        && incoming().id == protocolId
+        && incoming().uploadedByUserId == myProfileId();
+      allow update: if isValidId(protocolId)
+        && noPasswordField(incoming())
+        && isValidProtocol(incoming())
+        && incoming().id == protocolId
+        && incoming().uploadedByUserId == existing().uploadedByUserId
+        && (isPraesidium() || (isMember() && existing().uploadedByUserId == myProfileId()));
+      allow delete: if isValidId(protocolId)
+        && (isPraesidium() || (isMember() && existing().uploadedByUserId == myProfileId()));
+
+      match /chunks/{chunkId} {
+        allow read: if isMember();
+        allow create, update: if isValidId(chunkId)
+          && noPasswordField(incoming())
+          && isValidFileChunk(incoming())
+          && exists(/databases/$(database)/documents/protocols/$(protocolId))
+          && (
+            isPraesidium()
+            || (isMember() && get(/databases/$(database)/documents/protocols/$(protocolId)).data.uploadedByUserId == myProfileId())
+          );
+        allow delete: if isValidId(chunkId)
+          && (
+            isPraesidium()
+            || (
+              isMember()
+              && exists(/databases/$(database)/documents/protocols/$(protocolId))
+              && get(/databases/$(database)/documents/protocols/$(protocolId)).data.uploadedByUserId == myProfileId()
+            )
+          );
+      }
+    }
+
+    // Externalized file metadata and chunk payloads (readable by members; writable/deletable only by users allowed to edit parent entry)
+    match /files/{fileId} {
+      allow read: if isMember();
+      allow create: if isValidId(fileId)
+        && noPasswordField(incoming())
+        && isValidFileMetadata(incoming())
+        && incoming().id == fileId
+        && canManageStoredFileParent(incoming().parentCollection, incoming().parentId);
+      allow update: if isValidId(fileId)
+        && noPasswordField(incoming())
+        && isValidFileMetadata(incoming())
+        && incoming().id == fileId
+        && incoming().parentCollection == existing().parentCollection
+        && incoming().parentId == existing().parentId
+        && canManageStoredFileParent(existing().parentCollection, existing().parentId);
+      allow delete: if isValidId(fileId)
+        && canManageStoredFileParent(existing().parentCollection, existing().parentId);
+
+      match /chunks/{chunkId} {
+        allow read: if isMember();
+        allow create, update: if isValidId(chunkId)
+          && noPasswordField(incoming())
+          && isValidFileChunk(incoming())
+          && exists(/databases/$(database)/documents/files/$(fileId))
+          && canManageStoredFileParent(
+            get(/databases/$(database)/documents/files/$(fileId)).data.parentCollection,
+            get(/databases/$(database)/documents/files/$(fileId)).data.parentId
+          );
+        allow delete: if isValidId(chunkId)
+          && exists(/databases/$(database)/documents/files/$(fileId))
+          && canManageStoredFileParent(
+            get(/databases/$(database)/documents/files/$(fileId)).data.parentCollection,
+            get(/databases/$(database)/documents/files/$(fileId)).data.parentId
+          );
+      }
+    }
+
+    // Forum posts (author/Präsidium full control; other members interaction fields only)
+    match /forumPosts/{postId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && isValidId(postId)
+        && noPasswordField(incoming())
+        && isValidForumPost(incoming())
+        && incoming().id == postId
+        && incoming().authorId == myProfileId();
+      allow update: if isMember()
+        && isValidId(postId)
+        && noPasswordField(incoming())
+        && isValidForumPost(incoming())
+        && incoming().id == postId
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isPraesidium()
+          || existing().authorId == myProfileId()
+          || isForumPostMemberInteraction()
+        );
+      allow delete: if isValidId(postId)
+        && (isPraesidium() || (isMember() && existing().authorId == myProfileId()));
+    }
+
+    // Excursions & events (organizer/Präsidium full control; other members registration only)
+    match /excursions/{excursionId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && isValidId(excursionId)
+        && noPasswordField(incoming())
+        && isValidExcursion(incoming())
+        && incoming().id == excursionId
+        && incoming().organizerId == myProfileId();
+      allow update: if isMember()
+        && isValidId(excursionId)
+        && noPasswordField(incoming())
+        && isValidExcursion(incoming())
+        && incoming().id == excursionId
+        && incoming().organizerId == existing().organizerId
+        && (
+          isPraesidium()
+          || existing().organizerId == myProfileId()
+          || incoming().diff(existing()).affectedKeys().hasOnly(['registrations'])
+        );
+      allow delete: if isValidId(excursionId)
+        && (isPraesidium() || (isMember() && existing().organizerId == myProfileId()));
+    }
+
+    // Messenger emails (read for members; create own; delete own/recipient/Präsidium)
+    match /sentEmails/{emailId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && isValidId(emailId)
+        && noPasswordField(incoming())
+        && isValidSentEmail(incoming())
+        && incoming().id == emailId
+        && ('senderUserId' in incoming())
+        && incoming().senderUserId == myProfileId();
+      allow update: if isPraesidium()
+        && isValidId(emailId)
+        && noPasswordField(incoming())
+        && isValidSentEmail(incoming())
+        && incoming().id == emailId;
+      allow delete: if isValidId(emailId)
+        && (
+          isPraesidium()
+          || (
+            isMember()
+            && (
+              ('senderUserId' in existing() && existing().senderUserId == myProfileId())
+              || existing().fromEmail == myProfile().email
+              || myProfile().email in existing().recipientEmails
+            )
+          )
+        );
+    }
+
+    // Vereinigung Baden-Pfalz entries & settings (Präsidium + Vereinigung roles only)
+    match /vereinigungEntries/{entryId} {
+      allow read: if canAccessVereinigung();
+      allow create: if canAccessVereinigung()
+        && isValidId(entryId)
+        && noPasswordField(incoming())
+        && isValidVereinigungEntry(incoming())
+        && incoming().id == entryId
+        && incoming().authorId == myProfileId();
+      allow update: if canAccessVereinigung()
+        && isValidId(entryId)
+        && noPasswordField(incoming())
+        && isValidVereinigungEntry(incoming())
+        && incoming().id == entryId
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if canAccessVereinigung()
+        && isValidId(entryId)
+        && (isPraesidium() || existing().type == 'news' || existing().authorId == myProfileId());
+
+      match /chunks/{chunkId} {
+        allow read: if canAccessVereinigung();
+        allow create, update: if canAccessVereinigung()
+          && isValidId(chunkId)
+          && noPasswordField(incoming())
+          && isValidFileChunk(incoming())
+          && exists(/databases/$(database)/documents/vereinigungEntries/$(entryId));
+        allow delete: if canAccessVereinigung() && isValidId(chunkId);
+      }
+    }
+
+    match /vereinigungSettings/{settingId} {
+      allow read: if canAccessVereinigung();
+      allow create, update: if canAccessVereinigung()
+        && isValidId(settingId)
+        && noPasswordField(incoming())
+        && isValidVereinigungSettings(incoming())
+        && incoming().id == settingId;
+      allow delete: if isPraesidium() && isValidId(settingId);
+    }
+
+    // Oberzugmarschall forum (author/Präsidium full control; other members interaction fields only)
+    match /ozmForumPosts/{postId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && isValidId(postId)
+        && noPasswordField(incoming())
+        && isValidOzmForumPost(incoming())
+        && incoming().id == postId
+        && incoming().authorId == myProfileId();
+      allow update: if isMember()
+        && isValidId(postId)
+        && noPasswordField(incoming())
+        && isValidOzmForumPost(incoming())
+        && incoming().id == postId
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isPraesidium()
+          || existing().authorId == myProfileId()
+          || isForumPostMemberInteraction()
+        );
+      allow delete: if isValidId(postId)
+        && (isPraesidium() || (isMember() && existing().authorId == myProfileId()));
+    }
+
+    // Wurfmaterial catalogs + chunks (creator or Präsidium for edit/delete)
+    match /wurfmaterialCatalogs/{catalogId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && isValidId(catalogId)
+        && noPasswordField(incoming())
+        && isValidWurfmaterialCatalog(incoming())
+        && incoming().id == catalogId
+        && incoming().createdByUserId == myProfileId();
+      allow update: if isValidId(catalogId)
+        && noPasswordField(incoming())
+        && isValidWurfmaterialCatalog(incoming())
+        && incoming().id == catalogId
+        && incoming().createdByUserId == existing().createdByUserId
+        && (isPraesidium() || (isMember() && existing().createdByUserId == myProfileId()));
+      allow delete: if isValidId(catalogId)
+        && (isPraesidium() || (isMember() && existing().createdByUserId == myProfileId()));
+
+      match /chunks/{chunkId} {
+        allow read: if isMember();
+        allow create, update: if isValidId(chunkId)
+          && noPasswordField(incoming())
+          && isValidFileChunk(incoming())
+          && exists(/databases/$(database)/documents/wurfmaterialCatalogs/$(catalogId))
+          && (
+            isPraesidium()
+            || (isMember() && get(/databases/$(database)/documents/wurfmaterialCatalogs/$(catalogId)).data.createdByUserId == myProfileId())
+          );
+        allow delete: if isValidId(chunkId)
+          && (
+            isPraesidium()
+            || (
+              isMember()
+              && exists(/databases/$(database)/documents/wurfmaterialCatalogs/$(catalogId))
+              && get(/databases/$(database)/documents/wurfmaterialCatalogs/$(catalogId)).data.createdByUserId == myProfileId()
+            )
+          );
+      }
+    }
+
+    // TÜV appointments (Präsidium creates/deletes; members may book/cancel slots)
+    match /tuevAppointments/{appointmentId} {
+      allow read: if isMember();
+      allow create: if isPraesidium()
+        && isValidId(appointmentId)
+        && noPasswordField(incoming())
+        && isValidTuevAppointment(incoming())
+        && incoming().id == appointmentId;
+      allow update: if isMember()
+        && isValidId(appointmentId)
+        && noPasswordField(incoming())
+        && isValidTuevAppointment(incoming())
+        && incoming().id == appointmentId
+        && incoming().createdByUserId == existing().createdByUserId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isPraesidium()
+          || incoming().diff(existing()).affectedKeys().hasOnly(['slots', 'updatedAt'])
+        );
+      allow delete: if isPraesidium() && isValidId(appointmentId);
+    }
+
+    // TÜV slot attachment files + chunks (uploader or Präsidium for write/delete)
+    match /tuevSlotFiles/{fileId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && isValidId(fileId)
+        && noPasswordField(incoming())
+        && isValidTuevSlotFile(incoming())
+        && incoming().id == fileId
+        && incoming().uploadedByUserId == myProfileId();
+      allow update: if isValidId(fileId)
+        && noPasswordField(incoming())
+        && isValidTuevSlotFile(incoming())
+        && incoming().id == fileId
+        && incoming().uploadedByUserId == existing().uploadedByUserId
+        && (isPraesidium() || (isMember() && existing().uploadedByUserId == myProfileId()));
+      allow delete: if isValidId(fileId)
+        && (isPraesidium() || (isMember() && existing().uploadedByUserId == myProfileId()));
+
+      match /chunks/{chunkId} {
+        allow read: if isMember();
+        allow create, update: if isValidId(chunkId)
+          && noPasswordField(incoming())
+          && isValidFileChunk(incoming())
+          && exists(/databases/$(database)/documents/tuevSlotFiles/$(fileId))
+          && (
+            isPraesidium()
+            || (isMember() && get(/databases/$(database)/documents/tuevSlotFiles/$(fileId)).data.uploadedByUserId == myProfileId())
+          );
+        allow delete: if isValidId(chunkId)
+          && (
+            isPraesidium()
+            || (
+              isMember()
+              && exists(/databases/$(database)/documents/tuevSlotFiles/$(fileId))
+              && get(/databases/$(database)/documents/tuevSlotFiles/$(fileId)).data.uploadedByUserId == myProfileId()
+            )
+          );
+      }
+    }
+
+    // Oberzugmarschall files + chunks (author or Präsidium for edit/delete)
+    match /ozmFiles/{fileId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && isValidId(fileId)
+        && noPasswordField(incoming())
+        && isValidOzmFile(incoming())
+        && incoming().id == fileId
+        && incoming().authorId == myProfileId();
+      allow update: if isValidId(fileId)
+        && noPasswordField(incoming())
+        && isValidOzmFile(incoming())
+        && incoming().id == fileId
+        && incoming().authorId == existing().authorId
+        && (isPraesidium() || (isMember() && existing().authorId == myProfileId()));
+      allow delete: if isValidId(fileId)
+        && (isPraesidium() || (isMember() && existing().authorId == myProfileId()));
+
+      match /chunks/{chunkId} {
+        allow read: if isMember();
+        allow create, update: if isValidId(chunkId)
+          && noPasswordField(incoming())
+          && isValidFileChunk(incoming())
+          && exists(/databases/$(database)/documents/ozmFiles/$(fileId))
+          && (
+            isPraesidium()
+            || (isMember() && get(/databases/$(database)/documents/ozmFiles/$(fileId)).data.authorId == myProfileId())
+          );
+        allow delete: if isValidId(chunkId)
+          && (
+            isPraesidium()
+            || (
+              isMember()
+              && exists(/databases/$(database)/documents/ozmFiles/$(fileId))
+              && get(/databases/$(database)/documents/ozmFiles/$(fileId)).data.authorId == myProfileId()
+            )
+          );
+      }
+    }
+
+    // Internal system & connectivity check collections (Präsidium only)
     match /system/{systemId} {
-      allow read, write: if isValidId(systemId);
+      allow read: if isPraesidium() && isValidId(systemId);
+      allow create, update: if isPraesidium()
+        && isValidId(systemId)
+        && noPasswordField(incoming())
+        && incoming().keys().size() <= 20;
+      allow delete: if isPraesidium() && isValidId(systemId);
     }
 
     match /test/{testId} {
-      allow read: if true;
+      allow read: if isPraesidium() && isValidId(testId);
+      allow create, update: if isPraesidium()
+        && isValidId(testId)
+        && noPasswordField(incoming())
+        && incoming().keys().size() <= 20;
+      allow delete: if isPraesidium() && isValidId(testId);
     }
   }
 }

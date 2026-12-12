@@ -31,32 +31,21 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ onDismiss, c
 
   return (
     <>
-      {/* Banner */}
-      <div className={`bg-gradient-to-r from-red-900 via-red-800 to-amber-900 text-white px-3.5 py-2.5 rounded-2xl shadow-md border border-red-700/60 flex items-center justify-between gap-3 ${className}`}>
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-white/10 backdrop-blur-xs flex items-center justify-center shrink-0 border border-white/20">
-            <Smartphone className="w-5 h-5 text-amber-300" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-xs font-bold text-white tracking-wide">
-                Als App aufs Handy holen
-              </span>
-              <span className="text-[10px] font-semibold bg-amber-400 text-amber-950 px-1.5 py-0.2 rounded-full">
-                Schneller Zugriff
-              </span>
-            </div>
-            <p className="text-[11px] text-amber-100/90 truncate">
-              Mit echtem Narrenkreis-Icon auf dem Startbildschirm – ohne Browser-Leiste
-            </p>
-          </div>
+      {/* Slim single-line PWA Install Banner */}
+      <div className={`bg-gradient-to-r from-red-900 via-red-800 to-amber-900 text-white px-3 py-1.5 rounded-xl shadow-sm border border-red-700/60 flex items-center justify-between gap-2 ${className}`}>
+        <div className="flex items-center gap-2 min-w-0">
+          <Smartphone className="w-4 h-4 text-amber-300 shrink-0" />
+          <span className="text-xs font-semibold text-white truncate">
+            <span className="sm:hidden">Als App installieren</span>
+            <span className="hidden sm:inline">Als App auf dem Startbildschirm speichern</span>
+          </span>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={handleInstallClick}
-            className="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-amber-950 text-xs font-bold rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-2.5 py-1 bg-amber-400 hover:bg-amber-300 text-amber-950 text-[11px] font-bold rounded-lg shadow-2xs transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             {installSuccess ? (
               <>
@@ -66,7 +55,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ onDismiss, c
             ) : (
               <>
                 <Download className="w-3.5 h-3.5 text-amber-950" />
-                <span>App installieren</span>
+                <span>Installieren</span>
               </>
             )}
           </button>
@@ -75,10 +64,11 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ onDismiss, c
             <button
               type="button"
               onClick={onDismiss}
-              className="text-white/60 hover:text-white p-1 rounded-lg transition-colors cursor-pointer"
+              className="text-white/70 hover:text-white p-1 rounded-lg transition-colors cursor-pointer"
               title="Ausblenden"
+              aria-label="App-Hinweis schließen"
             >
-              <X className="w-4 h-4" />
+              <X className="w-3.5 h-3.5" />
             </button>
           )}
         </div>

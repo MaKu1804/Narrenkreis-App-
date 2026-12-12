@@ -27,6 +27,8 @@ import {
 interface ProtocolReaderModalProps {
   protocol: MeetingProtocol;
   onClose: () => void;
+  headerContextLabel?: string;
+  documentCategoryLabel?: string;
 }
 
 const ZOOM_LEVELS = [0.75, 0.9, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0] as const;
@@ -56,6 +58,8 @@ function getImageZoomWidthClass(zoom: number): string {
 export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
   protocol,
   onClose,
+  headerContextLabel = 'Narrenkreis Bruchsal · Offizielles Protokoll',
+  documentCategoryLabel,
 }) => {
   const kind = useMemo(() => detectProtocolKind(protocol), [protocol]);
   const formatLabel = useMemo(() => getProtocolFormatLabel(kind), [kind]);
@@ -79,17 +83,20 @@ export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
   const pageContainerRefs = useRef<Array<HTMLDivElement | null>>([]);
   const [containerWidth, setContainerWidth] = useState<number>(720);
 
+  const safeFileData = protocol.fileData || '';
+
   // Create safe Blob URL for downloads / open-in-tab fallback
   const blobUrl = useMemo(() => {
     try {
+      if (!safeFileData) return null;
       return createBlobUrlFromDataUrl(
-        protocol.fileData,
+        safeFileData,
         protocol.fileType || 'application/octet-stream'
       );
     } catch {
       return null;
     }
-  }, [protocol.fileData, protocol.fileType]);
+  }, [safeFileData, protocol.fileType]);
 
   useEffect(() => {
     return () => {
@@ -136,7 +143,7 @@ export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
   // Load DOCX or PDF content asynchronously in the browser
   useEffect(() => {
     let cancelled = false;
-    let loadingTask: ReturnType<typeof createPdfLoadingTask> | null = null;
+    let loadingTask: Awaited<ReturnType<typeof createPdfLoadingTask>> | null = null;
 
     setLoadError(null);
     setDocxHtml('');
@@ -146,7 +153,7 @@ export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
 
     if (kind === 'docx') {
       setIsLoading(true);
-      convertDocxToSafeHtml(protocol.fileData)
+      convertDocxToSafeHtml(safeFileData)
         .then((html) => {
           if (cancelled) return;
           if (!html.trim()) {
@@ -168,25 +175,31 @@ export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
         });
     } else if (kind === 'pdf') {
       setIsLoading(true);
-      loadingTask = createPdfLoadingTask(protocol.fileData);
-      loadingTask.promise
-        .then((doc) => {
+      void (async () => {
+        try {
+          const task = await createPdfLoadingTask(safeFileData);
           if (cancelled) {
-            void loadingTask?.destroy();
+            void task.destroy();
+            return;
+          }
+          loadingTask = task;
+          const doc = await task.promise;
+          if (cancelled) {
+            void task.destroy();
             return;
           }
           setPdfDoc(doc);
           setNumPages(doc.numPages);
           setIsLoading(false);
-        })
-        .catch((err) => {
+        } catch (err) {
           if (cancelled) return;
           console.error('PDF Ladefehler:', err);
           setLoadError(
             'Das PDF-Dokument konnte nicht direkt gerendert werden. Du kannst es unten herunterladen oder im neuen Tab öffnen.'
           );
           setIsLoading(false);
-        });
+        }
+      })();
     } else {
       setIsLoading(false);
     }
@@ -197,7 +210,7 @@ export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
         void loadingTask.destroy();
       }
     };
-  }, [kind, protocol.fileData]);
+  }, [kind, safeFileData]);
 
   // Render PDF pages onto canvases whenever PDF, containerWidth, or zoom changes
   useEffect(() => {
@@ -302,8 +315,8 @@ export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
 
   const plainTextContent = useMemo(() => {
     if (kind !== 'text') return '';
-    return decodePlainTextDataUrl(protocol.fileData);
-  }, [kind, protocol.fileData]);
+    return decodePlainTextDataUrl(safeFileData);
+  }, [kind, safeFileData]);
 
   const formattedDate = useMemo(() => {
     if (!protocol.date) return '';
@@ -333,7 +346,7 @@ export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
   };
 
   const zoomPercent = Math.round(zoom * 100);
-  const downloadHref = blobUrl || protocol.fileData;
+  const downloadHref = blobUrl || safeFileData || '#';
 
   const modalContent = (
     <div
@@ -366,7 +379,7 @@ export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
                   {formatLabel}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>{protocol.meetingType}</span>
+                <span>{documentCategoryLabel || protocol.meetingType}</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">{formattedDate}</span>
               </p>
@@ -492,7 +505,7 @@ export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
               <div className="border-b border-slate-200 dark:border-slate-800 pb-4 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
                 <div className="space-y-1">
                   <p className="text-[11px] font-bold tracking-wide text-red-700 dark:text-red-400">
-                    Narrenkreis Bruchsal · Offizielles Protokoll
+                    {headerContextLabel}
                   </p>
                   <h4 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-snug">
                     {protocol.title}
@@ -516,7 +529,7 @@ export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
           ) : kind === 'image' ? (
             <div className="min-h-full flex items-center justify-center p-2 sm:p-4">
               <img
-                src={protocol.fileData}
+                src={safeFileData}
                 alt={protocol.title}
                 className={`${getImageZoomWidthClass(zoom)} max-h-none object-contain rounded-xl shadow-md bg-white`}
               />
@@ -526,7 +539,7 @@ export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
               <div className="border-b border-slate-200 dark:border-slate-800 pb-3 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
                 <div>
                   <p className="text-[11px] font-bold tracking-wide text-red-700 dark:text-red-400">
-                    Narrenkreis Bruchsal · Offizielles Protokoll
+                    {headerContextLabel}
                   </p>
                   <h4 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
                     {protocol.title}

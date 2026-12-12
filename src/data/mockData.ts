@@ -1,7 +1,8 @@
 import { Club, UserProfile, ForumPost, Excursion, SentEmail, MeetingProtocol } from '../utils/clubLogic';
+import { svgMarkupToDataUrl } from '../utils/authLogic';
 
 export const BRUCHSAL_CLUB_LOGOS: Record<string, string> = {
-  'club-gkg': `<svg viewBox="0 0 100 100" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
+  'club-gkg': svgMarkupToDataUrl(`<svg viewBox="0 0 100 100" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
     <circle cx="50" cy="50" r="48" fill="#b91c1c" stroke="#fef08a" stroke-width="4"/>
     <path d="M26 62C26 62 36 34 50 34C64 34 74 62 74 62" fill="#ffffff"/>
     <path d="M20 62H80L72 74H28L20 62Z" fill="#fbbf24"/>
@@ -9,9 +10,9 @@ export const BRUCHSAL_CLUB_LOGOS: Record<string, string> = {
     <circle cx="24" cy="50" r="5" fill="#f8fafc"/>
     <circle cx="76" cy="50" r="5" fill="#f8fafc"/>
     <path d="M42 44L50 36L58 44V56H42V44Z" fill="#b91c1c"/>
-  </svg>`,
+  </svg>`),
 
-  'club-bnz': `<svg viewBox="0 0 100 100" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
+  'club-bnz': svgMarkupToDataUrl(`<svg viewBox="0 0 100 100" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
     <circle cx="50" cy="50" r="48" fill="#6b21a8" stroke="#fef08a" stroke-width="4"/>
     <path d="M30 38C30 26 40 22 50 22C60 22 70 26 70 38C70 56 60 74 50 78C40 74 30 56 30 38Z" fill="#f8fafc"/>
     <circle cx="43" cy="40" r="4" fill="#6b21a8"/>
@@ -19,43 +20,43 @@ export const BRUCHSAL_CLUB_LOGOS: Record<string, string> = {
     <path d="M44 56C47 60 53 60 56 56" stroke="#b91c1c" stroke-width="3" stroke-linecap="round"/>
     <circle cx="50" cy="18" r="5" fill="#fbbf24"/>
     <path d="M22 62L30 52M78 62L70 52" stroke="#fbbf24" stroke-width="3.5" stroke-linecap="round"/>
-  </svg>`,
+  </svg>`),
 
-  'club-cvh': `<svg viewBox="0 0 100 100" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
+  'club-cvh': svgMarkupToDataUrl(`<svg viewBox="0 0 100 100" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
     <circle cx="50" cy="50" r="48" fill="#15803d" stroke="#fde047" stroke-width="4"/>
     <path d="M32 70L40 38L50 50L60 38L68 70H32Z" fill="#fef08a"/>
     <circle cx="40" cy="34" r="4" fill="#ffffff"/>
     <circle cx="50" cy="44" r="4" fill="#ffffff"/>
     <circle cx="60" cy="34" r="4" fill="#ffffff"/>
     <path d="M36 70H64V76H36V70Z" fill="#14532d"/>
-  </svg>`,
+  </svg>`),
 
-  'club-krawatten': `<svg viewBox="0 0 100 100" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
+  'club-krawatten': svgMarkupToDataUrl(`<svg viewBox="0 0 100 100" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
     <circle cx="50" cy="50" r="48" fill="#1d4ed8" stroke="#93c5fd" stroke-width="4"/>
     <path d="M44 26H56L58 34L50 38L42 34L44 26Z" fill="#f8fafc"/>
     <path d="M46 36L42 66L50 78L58 66L54 36H46Z" fill="#ef4444"/>
     <circle cx="50" cy="48" r="3" fill="#fde047"/>
     <circle cx="50" cy="60" r="3" fill="#fde047"/>
     <circle cx="50" cy="70" r="3" fill="#fde047"/>
-  </svg>`,
+  </svg>`),
 
-  'club-hcc': `<svg viewBox="0 0 100 100" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
+  'club-hcc': svgMarkupToDataUrl(`<svg viewBox="0 0 100 100" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
     <circle cx="50" cy="50" r="48" fill="#c2410c" stroke="#fed7aa" stroke-width="4"/>
     <circle cx="50" cy="50" r="28" fill="#fde047"/>
     <path d="M50 16V24M50 76V84M16 50H24M76 50H84M26 26L32 32M68 68L74 74M26 74L32 68M68 26L74 32" stroke="#ea580c" stroke-width="3" stroke-linecap="round"/>
     <circle cx="42" cy="46" r="3.5" fill="#9a3412"/>
     <circle cx="58" cy="46" r="3.5" fill="#9a3412"/>
     <path d="M42 58C46 64 54 64 58 58" stroke="#9a3412" stroke-width="3" stroke-linecap="round"/>
-  </svg>`,
+  </svg>`),
 
-  'club-burgnarren': `<svg viewBox="0 0 100 100" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
+  'club-burgnarren': svgMarkupToDataUrl(`<svg viewBox="0 0 100 100" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
     <circle cx="50" cy="50" r="48" fill="#831843" stroke="#fbcfe8" stroke-width="4"/>
     <path d="M34 72V42L44 32V72H34Z" fill="#f8fafc"/>
     <path d="M44 72V32L56 32V72H44Z" fill="#e2e8f0"/>
     <path d="M56 72V42L66 32V72H56Z" fill="#f8fafc"/>
     <path d="M38 28L50 18L62 28H38Z" fill="#fde047"/>
     <circle cx="50" cy="18" r="4" fill="#fbbf24"/>
-  </svg>`
+  </svg>`)
 };
 
 export const INITIAL_CLUBS: Club[] = [

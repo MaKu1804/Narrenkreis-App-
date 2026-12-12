@@ -6,6 +6,7 @@ import {
   VEREINIGUNG_LOGO_URL,
   isVereinigungNewsManager,
 } from '../utils/clubLogic';
+import { normalizeClubLogoSrc } from '../utils/authLogic';
 
 const LOGO_SIZE_CLASSES = {
   xs: 'w-5 h-5',
@@ -41,25 +42,20 @@ export const ClubLogo: React.FC<ClubLogoProps> = ({
     );
   }
 
+  const safeLogoSrc = normalizeClubLogoSrc(club.logo);
+
   return (
     <div className={`inline-flex items-center gap-2.5 ${className}`}>
       <div 
         className={`${LOGO_SIZE_CLASSES[size]} shrink-0 rounded-full overflow-hidden shadow-xs border border-slate-200/80 flex items-center justify-center bg-white`}
         title={`${club.name} (${club.category})`}
       >
-        {club.logo ? (
-          club.logo.startsWith('data:') || club.logo.startsWith('http') || club.logo.startsWith('/') || !club.logo.includes('<') ? (
-            <img 
-              src={club.logo} 
-              alt={club.shortName || club.name} 
-              className="w-full h-full object-contain p-0.5" 
-            />
-          ) : (
-            <div 
-              className="w-full h-full p-0.5 flex items-center justify-center"
-              dangerouslySetInnerHTML={{ __html: club.logo }} 
-            />
-          )
+        {safeLogoSrc ? (
+          <img 
+            src={safeLogoSrc} 
+            alt={club.shortName || club.name} 
+            className="w-full h-full object-contain p-0.5" 
+          />
         ) : (
           <div 
             className="w-full h-full flex items-center justify-center text-white text-xs font-bold relative overflow-hidden"

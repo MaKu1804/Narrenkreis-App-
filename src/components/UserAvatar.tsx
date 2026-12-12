@@ -69,12 +69,6 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
     const file = e.target.files?.[0];
     if (!file || !onPhotoChange) return;
 
-    // Check size (< 10MB)
-    if (file.size > 10 * 1024 * 1024) {
-      alert('Das ausgewählte Bild ist zu groß (maximal 10 MB).');
-      return;
-    }
-
     const reader = new FileReader();
     reader.onload = (event) => {
       const src = event.target?.result as string;

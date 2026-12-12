@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { Suspense, useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { useAppNotifications } from './utils/notifications';
 import { 
   INITIAL_CLUBS, 
-  INITIAL_USERS, 
   INITIAL_FORUM_POSTS, 
   INITIAL_EXCURSIONS,
   INITIAL_SENT_EMAILS,
@@ -25,20 +25,74 @@ import {
   clearMailboxForUser,
   deleteSingleEmail
 } from './utils/clubLogic';
+import {
+  sanitizeUsersForClient,
+  sanitizeUserProfileForClient,
+  parsePasswordResetParams,
+  normalizeClubLogoSrc,
+} from './utils/authLogic';
+import {
+  resolveProfileForFirebaseUser,
+  signOutFirebaseUser,
+  syncLoginNameAfterProfileUpdate,
+} from './utils/authService';
 import { Navbar, TabType } from './components/Navbar';
-import { ForumView } from './components/ForumView';
-import { CalendarView } from './components/CalendarView';
-import { ClubDirectory } from './components/ClubDirectory';
-import { ProtocolsView } from './components/ProtocolsView';
-import { ProfileView, ProfileSubTab } from './components/ProfileView';
-import { PraesidiumView, PraesidiumTab } from './components/PraesidiumView';
-import { VereinigungBadenPfalzSection, VereinigungSubTab } from './components/VereinigungBadenPfalzSection';
-import { AuthModal } from './components/AuthModal';
+import type { ProfileSubTab } from './components/ProfileView';
+import type { PraesidiumTab } from './components/PraesidiumView';
+import type { VereinigungSubTab } from './components/VereinigungBadenPfalzSection';
+
+const ForumView = React.lazy(() =>
+  import('./components/ForumView').then((m) => ({ default: m.ForumView }))
+);
+const CalendarView = React.lazy(() =>
+  import('./components/CalendarView').then((m) => ({ default: m.CalendarView }))
+);
+const ClubDirectory = React.lazy(() =>
+  import('./components/ClubDirectory').then((m) => ({ default: m.ClubDirectory }))
+);
+const ProtocolsView = React.lazy(() =>
+  import('./components/ProtocolsView').then((m) => ({ default: m.ProtocolsView }))
+);
+const ProfileView = React.lazy(() =>
+  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
+const OberzugmarschallView = React.lazy(() =>
+  import('./components/OberzugmarschallView').then((m) => ({
+    default: m.OberzugmarschallView,
+  }))
+);
+const PraesidiumView = React.lazy(() =>
+  import('./components/PraesidiumView').then((m) => ({
+    default: m.PraesidiumView,
+  }))
+);
+const VereinigungBadenPfalzSection = React.lazy(() =>
+  import('./components/VereinigungBadenPfalzSection').then((m) => ({
+    default: m.VereinigungBadenPfalzSection,
+  }))
+);
+import {
+  OzmForumPost,
+  OzmForumCategory,
+  WurfmaterialCatalog,
+  TuevAppointment,
+  TuevSlotFile,
+  OberzugmarschallFile,
+  FIRESTORE_FILE_CHUNK_SIZE,
+  toggleOzmPollVote,
+  collectTuevAppointmentFileIds,
+} from './utils/oberzugmarschallLogic';
+import { AuthModal, VerificationContext } from './components/AuthModal';
 import { LegalModal } from './components/LegalModal';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { LogIn, Share2, Check, Smartphone, Sun, Moon } from 'lucide-react';
-import { testConnection } from './utils/firebase';
+import { auth, testConnection, reconnectFirestoreNetwork, clearFirestoreOfflineCache } from './utils/firebase';
+import {
+  STORAGE_KEY_PREFIX,
+  clearClubDataFromLocalStorage,
+  writeProtectedClubStorage,
+} from './utils/storagePrivacy';
 import { 
   initializeFirestoreData, 
   subscribeToUsers, 
@@ -49,8 +103,15 @@ import {
   subscribeToSentEmails,
   subscribeToVereinigungEntries,
   subscribeToVereinigungSettings,
+  subscribeToOzmForumPosts,
+  subscribeToWurfmaterialCatalogs,
+  subscribeToTuevAppointments,
+  subscribeToTuevSlotFiles,
+  subscribeToOzmFiles,
   dbSaveUser,
   dbDeleteUser,
+  dbDeleteLoginName,
+  dbDeleteMemberMapping,
   dbSaveClub,
   dbDeleteClub,
   dbSaveProtocol,
@@ -64,10 +125,18 @@ import {
   dbSaveVereinigungEntry,
   dbDeleteVereinigungEntry,
   dbSaveVereinigungSettings,
+  dbSaveOzmForumPost,
+  dbDeleteOzmForumPost,
+  dbSaveWurfmaterialCatalog,
+  dbDeleteWurfmaterialCatalog,
+  dbSaveTuevAppointment,
+  dbDeleteTuevAppointment,
+  dbSaveTuevSlotFile,
+  dbDeleteTuevSlotFile,
+  dbSaveOzmFile,
+  dbDeleteOzmFile,
   syncAllFromFirestore
 } from './utils/firebaseService';
-
-const STORAGE_KEY_PREFIX = 'narrenkreis_bruchsal_v3_clean_';
 
 export default function App() {
   // LocalStorage state with Narrenkreis Bruchsal defaults (11 offizielle Mitgliedsvereine)
@@ -98,79 +167,69 @@ export default function App() {
   const [users, setUsers] = useState<UserProfile[]>(() => {
     try {
       const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}users`);
-      if (!saved) return INITIAL_USERS;
+      if (!saved) return [];
       const parsed: UserProfile[] = JSON.parse(saved);
-      // Ensure Martin Kuntzsch has isPraesident and isZugmarschall set to true as in Screenshot 151811
-      const updated = parsed.map(u => {
-        if (u.name.toLowerCase().includes('kuntzsch') || u.email.includes('faschingsgemeinschaft-gs')) {
-          return {
-            ...u,
-            isPraesident: u.isPraesident ?? true,
-            isZugmarschall: u.isZugmarschall ?? true
-          };
-        }
-        return u;
-      });
-      return updated;
+      return sanitizeUsersForClient(parsed);
     } catch {
-      return INITIAL_USERS;
+      return [];
     }
   });
 
-  const [currentUserId, setCurrentUserId] = useState<string>(() => {
+  // Firebase Authentication State (sole source of truth for login session)
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [authUserProfile, setAuthUserProfile] = useState<UserProfile | null>(null);
+  const authUserProfileRef = useRef<UserProfile | null>(null);
+  const [pendingVerificationContext, setPendingVerificationContext] =
+    useState<VerificationContext | null>(null);
+  const [resetOobCode, setResetOobCode] = useState<string | null>(() => {
     try {
-      const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}currentUserId`);
-      return saved || 'user-martin';
+      return parsePasswordResetParams(window.location.search)?.oobCode || null;
     } catch {
-      return 'user-martin';
+      return null;
     }
   });
 
   const [forumPosts, setForumPosts] = useState<ForumPost[]>(() => {
     try {
       const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}forumPosts`);
-      if (!saved) return INITIAL_FORUM_POSTS;
+      if (!saved) return [];
       const parsed = JSON.parse(saved);
       return parsed.map((p: any) => ({
         ...p,
         category: p.category === 'Vereins-News' ? 'Narrenkreis-News' : p.category
       }));
     } catch {
-      return INITIAL_FORUM_POSTS;
+      return [];
     }
   });
 
   const [excursions, setExcursions] = useState<Excursion[]>(() => {
     try {
       const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}excursions`);
-      return saved ? JSON.parse(saved) : INITIAL_EXCURSIONS;
+      return saved ? JSON.parse(saved) : [];
     } catch {
-      return INITIAL_EXCURSIONS;
+      return [];
     }
   });
 
   const [sentEmails, setSentEmails] = useState<SentEmail[]>(() => {
     try {
       const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}sentEmails`);
-      return saved ? JSON.parse(saved) : INITIAL_SENT_EMAILS;
+      return saved ? JSON.parse(saved) : [];
     } catch {
-      return INITIAL_SENT_EMAILS;
+      return [];
     }
   });
 
   const [protocols, setProtocols] = useState<MeetingProtocol[]>(() => {
     try {
-      const isInit = localStorage.getItem(`${STORAGE_KEY_PREFIX}protocols_initialized`);
       const deletedLocal: string[] = JSON.parse(localStorage.getItem('narrenkreis_bruchsal_v3_clean_deleted_protocols') || '[]');
       const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}protocols`);
       if (saved) {
         const list: MeetingProtocol[] = JSON.parse(saved);
         return list.filter(p => !deletedLocal.includes(p.id));
       }
-      if (isInit) {
-        return [];
-      }
-      return INITIAL_PROTOCOLS.filter(p => !deletedLocal.includes(p.id));
+      return [];
     } catch {
       return [];
     }
@@ -194,15 +253,58 @@ export default function App() {
     }
   });
 
-  // Authentication Gate State - Login as Landing Screen with Auto-Remember
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
+  const [ozmForumPosts, setOzmForumPosts] = useState<OzmForumPost[]>(() => {
     try {
-      const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}isLoggedIn`);
-      return saved === 'true';
+      const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}ozmForumPosts`);
+      return saved ? JSON.parse(saved) : [];
     } catch {
-      return false;
+      return [];
     }
   });
+
+  const [wurfmaterialCatalogs, setWurfmaterialCatalogs] = useState<WurfmaterialCatalog[]>(() => {
+    try {
+      const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}wurfmaterialCatalogs`);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [tuevAppointments, setTuevAppointments] = useState<TuevAppointment[]>(() => {
+    try {
+      const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}tuevAppointments`);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // In-memory only (synced via Firestore /tuevSlotFiles) so base64 payloads never exceed localStorage quota
+  const [tuevSlotFiles, setTuevSlotFiles] = useState<TuevSlotFile[]>([]);
+
+  const [ozmFiles, setOzmFiles] = useState<OberzugmarschallFile[]>(() => {
+    try {
+      const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}ozmFiles`);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const handleClearResetParams = useCallback(() => {
+    setResetOobCode(null);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('mode');
+      url.searchParams.delete('oobCode');
+      url.searchParams.delete('apiKey');
+      url.searchParams.delete('lang');
+      window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+    } catch {
+      // Ignore history API errors
+    }
+  }, []);
 
   // Tabs in order: FORUM, Kalender, Vereine, Protokolle, Vereinigung, Profil, Präsidium
   const [activeTab, setActiveTab] = useState<TabType>('forum');
@@ -295,70 +397,162 @@ export default function App() {
     setIsLegalModalOpen(true);
   };
 
-  const handleLogout = () => {
-    setIsLoggedIn(false);
-    localStorage.setItem(`${STORAGE_KEY_PREFIX}isLoggedIn`, 'false');
+  // Keep currentUser synchronized when Firestore updates the signed-in profile
+  const syncedAuthProfile = useMemo(() => {
+    if (!authUserProfile) return null;
+    const updatedFromList = users.find((u) => u.id === authUserProfile.id);
+    return sanitizeUserProfileForClient(updatedFromList || authUserProfile);
+  }, [authUserProfile, users]);
+
+  const currentUser: UserProfile = syncedAuthProfile || {
+    id: '',
+    name: '',
+    email: '',
+    mobile: '',
+    clubId: '',
+    positionInClub: '',
+    avatar: 'NK',
+    joinedDate: '',
+  };
+  const currentClub = syncedAuthProfile ? clubs.find(c => c.id === currentUser.clubId) : undefined;
+  const isPraesidium = syncedAuthProfile ? isPraesidiumMember(currentUser) : false;
+  const canManageVereinigung = syncedAuthProfile ? canManageVereinigungNews(currentUser) : false;
+  const authenticatedMemberUid = syncedAuthProfile?.authUid || null;
+
+  const handleLogout = async () => {
+    authUserProfileRef.current = null;
+    setAuthUserProfile(null);
+    setPendingVerificationContext(null);
+    setUsers([]);
+    setClubs(INITIAL_CLUBS);
+    setForumPosts([]);
+    setExcursions([]);
+    setSentEmails([]);
+    setProtocols([]);
+    setVereinigungEntries([]);
+    setVereinigungSettings({ id: 'vereinigung_config', notificationEmails: [] });
+    setOzmForumPosts([]);
+    setWurfmaterialCatalogs([]);
+    setTuevAppointments([]);
+    setTuevSlotFiles([]);
+    setOzmFiles([]);
+    try {
+      await signOutFirebaseUser();
+    } catch (err) {
+      console.error('[Auth SignOut Fehler]:', err);
+    }
+    clearClubDataFromLocalStorage();
+    await clearFirestoreOfflineCache();
+    window.location.reload();
   };
 
   const handleUpdateClubLogo = (clubId: string, newLogo: string) => {
+    const safeLogo = normalizeClubLogoSrc(newLogo) || '';
     setClubs(prev => {
-      const next = prev.map(c => c.id === clubId ? { ...c, logo: newLogo } : c);
+      const next = prev.map(c => c.id === clubId ? { ...c, logo: safeLogo } : c);
       const target = next.find(c => c.id === clubId);
       if (target) dbSaveClub(target);
       return next;
     });
   };
 
-  // Persistence effects
+  const safeLocalStorageSet = useCallback((key: string, value: string) => {
+    writeProtectedClubStorage(key, value, Boolean(authenticatedMemberUid));
+  }, [authenticatedMemberUid]);
+
+  // Persistence effects (never persist passwords or bypass login flags)
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_KEY_PREFIX}isLoggedIn`, String(isLoggedIn));
-  }, [isLoggedIn]);
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}clubs`, JSON.stringify(clubs));
+  }, [clubs, safeLocalStorageSet]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_KEY_PREFIX}clubs`, JSON.stringify(clubs));
-  }, [clubs]);
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}users`, JSON.stringify(sanitizeUsersForClient(users)));
+  }, [users, safeLocalStorageSet]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_KEY_PREFIX}users`, JSON.stringify(users));
-  }, [users]);
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}forumPosts`, JSON.stringify(forumPosts));
+  }, [forumPosts, safeLocalStorageSet]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_KEY_PREFIX}currentUserId`, currentUserId);
-  }, [currentUserId]);
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}excursions`, JSON.stringify(excursions));
+  }, [excursions, safeLocalStorageSet]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_KEY_PREFIX}forumPosts`, JSON.stringify(forumPosts));
-  }, [forumPosts]);
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}sentEmails`, JSON.stringify(sentEmails));
+  }, [sentEmails, safeLocalStorageSet]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_KEY_PREFIX}excursions`, JSON.stringify(excursions));
-  }, [excursions]);
+    const compactProtocols = protocols.map(p => ({
+      ...p,
+      fileData: undefined,
+      chunkCount: undefined,
+    }));
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}protocols`, JSON.stringify(compactProtocols));
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}protocols_initialized`, 'true');
+  }, [protocols, safeLocalStorageSet]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_KEY_PREFIX}sentEmails`, JSON.stringify(sentEmails));
-  }, [sentEmails]);
+    const compactEntries = vereinigungEntries.map(e => ({
+      ...e,
+      attachmentData: undefined,
+      attachmentChunkCount: undefined,
+    }));
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}vereinigungEntries`, JSON.stringify(compactEntries));
+  }, [vereinigungEntries, safeLocalStorageSet]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_KEY_PREFIX}protocols`, JSON.stringify(protocols));
-    localStorage.setItem(`${STORAGE_KEY_PREFIX}protocols_initialized`, 'true');
-  }, [protocols]);
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}vereinigungSettings`, JSON.stringify(vereinigungSettings));
+  }, [vereinigungSettings, safeLocalStorageSet]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_KEY_PREFIX}vereinigungEntries`, JSON.stringify(vereinigungEntries));
-  }, [vereinigungEntries]);
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}ozmForumPosts`, JSON.stringify(ozmForumPosts));
+  }, [ozmForumPosts, safeLocalStorageSet]);
 
   useEffect(() => {
-    localStorage.setItem(`${STORAGE_KEY_PREFIX}vereinigungSettings`, JSON.stringify(vereinigungSettings));
-  }, [vereinigungSettings]);
+    const compactCatalogs = wurfmaterialCatalogs.map(c => {
+      const hasLargeData = (c.fileData?.length || 0) > FIRESTORE_FILE_CHUNK_SIZE;
+      if (hasLargeData || (c.chunkCount || 0) > 0) {
+        return {
+          ...c,
+          fileData: '',
+          chunkCount: c.chunkCount || Math.ceil((c.fileData?.length || 0) / FIRESTORE_FILE_CHUNK_SIZE),
+        };
+      }
+      return c;
+    });
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}wurfmaterialCatalogs`, JSON.stringify(compactCatalogs));
+  }, [wurfmaterialCatalogs, safeLocalStorageSet]);
+
+  useEffect(() => {
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}tuevAppointments`, JSON.stringify(tuevAppointments));
+  }, [tuevAppointments, safeLocalStorageSet]);
+
+  useEffect(() => {
+    const compactFiles = ozmFiles.map(f => {
+      const hasLargeData = (f.fileData?.length || 0) > FIRESTORE_FILE_CHUNK_SIZE;
+      if (hasLargeData || (f.chunkCount || 0) > 0) {
+        return {
+          ...f,
+          fileData: '',
+          chunkCount: f.chunkCount || Math.ceil((f.fileData?.length || 0) / FIRESTORE_FILE_CHUNK_SIZE),
+        };
+      }
+      return f;
+    });
+    safeLocalStorageSet(`${STORAGE_KEY_PREFIX}ozmFiles`, JSON.stringify(compactFiles));
+  }, [ozmFiles, safeLocalStorageSet]);
 
   const [isSyncing, setIsSyncing] = useState(false);
 
   const handleManualSync = useCallback(async () => {
+    if (!authenticatedMemberUid) return;
     setIsSyncing(true);
     try {
-      const fresh = await syncAllFromFirestore();
+      await reconnectFirestoreNetwork();
+      const includeVereinigung = isPraesidium || canManageVereinigung;
+      const fresh = await syncAllFromFirestore({ includeVereinigung });
       if (fresh.users.length > 0) {
-        setUsers(fresh.users);
+        setUsers(sanitizeUsersForClient(fresh.users));
       }
       if (fresh.clubs.length > 0) {
         const enriched = fresh.clubs.map(c => {
@@ -382,24 +576,64 @@ export default function App() {
       if (fresh.sentEmails.length > 0) {
         setSentEmails(fresh.sentEmails);
       }
-      setVereinigungEntries(fresh.vereinigungEntries);
-      setVereinigungSettings(fresh.vereinigungSettings);
+      if (includeVereinigung) {
+        setVereinigungEntries(fresh.vereinigungEntries);
+        setVereinigungSettings(fresh.vereinigungSettings);
+      } else {
+        setVereinigungEntries([]);
+        setVereinigungSettings({ id: 'vereinigung_config', notificationEmails: [] });
+      }
+      setOzmForumPosts(fresh.ozmForumPosts);
+      setWurfmaterialCatalogs(prev => {
+        const prevById = new Map(prev.map(c => [c.id, c]));
+        return fresh.wurfmaterialCatalogs.map(item => {
+          const cached = prevById.get(item.id);
+          return !item.fileData && cached?.fileData
+            ? { ...item, fileData: cached.fileData }
+            : item;
+        });
+      });
+      setTuevAppointments(fresh.tuevAppointments);
+      setTuevSlotFiles(prev => {
+        const prevById = new Map(prev.map(f => [f.id, f]));
+        return fresh.tuevSlotFiles.map(item => {
+          const cached = prevById.get(item.id);
+          return !item.fileData && cached?.fileData
+            ? { ...item, fileData: cached.fileData }
+            : item;
+        });
+      });
+      setOzmFiles(prev => {
+        const prevById = new Map(prev.map(f => [f.id, f]));
+        return fresh.ozmFiles.map(item => {
+          const cached = prevById.get(item.id);
+          return !item.fileData && cached?.fileData
+            ? { ...item, fileData: cached.fileData }
+            : item;
+        });
+      });
       console.log(`[Cloud Sync] Erfolgreich synchronisiert: ${fresh.users.length} Benutzer, ${fresh.clubs.length} Vereine.`);
     } catch (err) {
       console.error('[Cloud Sync Fehler]:', err);
     } finally {
       setIsSyncing(false);
     }
-  }, []);
+  }, [authenticatedMemberUid, isPraesidium, canManageVereinigung]);
 
-  // Firestore Cloud Database Realtime Sync & Initialization
+  // Firestore Cloud Database Realtime Sync & Initialization (nur für angemeldete Mitglieder)
   useEffect(() => {
-    testConnection();
-    initializeFirestoreData();
+    if (!authenticatedMemberUid) {
+      return;
+    }
+
+    if (isPraesidium) {
+      testConnection();
+      initializeFirestoreData();
+    }
 
     const unsubUsers = subscribeToUsers((freshUsers) => {
       if (freshUsers.length > 0) {
-        setUsers(freshUsers);
+        setUsers(sanitizeUsersForClient(freshUsers));
       }
     });
     const unsubClubs = subscribeToClubs((freshClubs) => {
@@ -426,11 +660,59 @@ export default function App() {
     const unsubEmails = subscribeToSentEmails((freshEmails) => {
       setSentEmails(freshEmails);
     });
-    const unsubVereinigung = subscribeToVereinigungEntries((freshEntries) => {
-      setVereinigungEntries(freshEntries);
+
+    let unsubVereinigung: () => void = () => {};
+    let unsubVereinigungSettings: () => void = () => {};
+    if (isPraesidium || canManageVereinigung) {
+      unsubVereinigung = subscribeToVereinigungEntries((freshEntries) => {
+        setVereinigungEntries(freshEntries);
+      });
+      unsubVereinigungSettings = subscribeToVereinigungSettings((freshSettings) => {
+        setVereinigungSettings(freshSettings);
+      });
+    } else {
+      setVereinigungEntries([]);
+      setVereinigungSettings({ id: 'vereinigung_config', notificationEmails: [] });
+    }
+
+    const unsubOzmForum = subscribeToOzmForumPosts((freshOzmPosts) => {
+      setOzmForumPosts(freshOzmPosts);
     });
-    const unsubVereinigungSettings = subscribeToVereinigungSettings((freshSettings) => {
-      setVereinigungSettings(freshSettings);
+    const unsubWurfmaterial = subscribeToWurfmaterialCatalogs((freshCatalogs) => {
+      setWurfmaterialCatalogs(prev => {
+        const prevById = new Map(prev.map(c => [c.id, c]));
+        return freshCatalogs.map(item => {
+          const cached = prevById.get(item.id);
+          return !item.fileData && cached?.fileData
+            ? { ...item, fileData: cached.fileData }
+            : item;
+        });
+      });
+    });
+    const unsubTuev = subscribeToTuevAppointments((freshAppointments) => {
+      setTuevAppointments(freshAppointments);
+    });
+    const unsubTuevSlotFiles = subscribeToTuevSlotFiles((freshSlotFiles) => {
+      setTuevSlotFiles(prev => {
+        const prevById = new Map(prev.map(f => [f.id, f]));
+        return freshSlotFiles.map(item => {
+          const cached = prevById.get(item.id);
+          return !item.fileData && cached?.fileData
+            ? { ...item, fileData: cached.fileData }
+            : item;
+        });
+      });
+    });
+    const unsubOzmFiles = subscribeToOzmFiles((freshFiles) => {
+      setOzmFiles(prev => {
+        const prevById = new Map(prev.map(f => [f.id, f]));
+        return freshFiles.map(item => {
+          const cached = prevById.get(item.id);
+          return !item.fileData && cached?.fileData
+            ? { ...item, fileData: cached.fileData }
+            : item;
+        });
+      });
     });
 
     return () => {
@@ -442,10 +724,15 @@ export default function App() {
       unsubEmails();
       unsubVereinigung();
       unsubVereinigungSettings();
+      unsubOzmForum();
+      unsubWurfmaterial();
+      unsubTuev();
+      unsubTuevSlotFiles();
+      unsubOzmFiles();
     };
-  }, [handleManualSync]);
+  }, [authenticatedMemberUid, isPraesidium, canManageVereinigung]);
 
-  // Einmalige Bereinigung: Entfernt veraltete Beispieldaten aus dem Browser-Speicher
+  // Einmalige Bereinigung: Entfernt veraltete Beispieldaten sowie alte unsichere Auth-Speicherwerte aus localStorage
   useEffect(() => {
     try {
       localStorage.removeItem('narrenkreis_bruchsal_forumPosts');
@@ -454,18 +741,87 @@ export default function App() {
       localStorage.removeItem('narrenkreis_bruchsal_v2_forumPosts');
       localStorage.removeItem('narrenkreis_bruchsal_v2_excursions');
       localStorage.removeItem('narrenkreis_bruchsal_v2_sentEmails');
+      localStorage.removeItem(`${STORAGE_KEY_PREFIX}isLoggedIn`);
+      localStorage.removeItem(`${STORAGE_KEY_PREFIX}currentUserId`);
     } catch {
       // Ignore
     }
-
-    if (['user-markus', 'user-susanne', 'user-claudia'].includes(currentUserId)) {
-      setCurrentUserId('user-martin');
-    }
   }, []);
 
-  const currentUser = users.find(u => u.id === currentUserId) || users[0] || INITIAL_USERS[0];
-  const currentClub = clubs.find(c => c.id === currentUser.clubId);
-  const isPraesidium = isPraesidiumMember(currentUser);
+  // Subscribe to Firebase Authentication state
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!active) return;
+
+      if (!firebaseUser) {
+        authUserProfileRef.current = null;
+        setAuthUserProfile(null);
+        setPendingVerificationContext(null);
+        setUsers([]);
+        setClubs(INITIAL_CLUBS);
+        setForumPosts([]);
+        setExcursions([]);
+        setSentEmails([]);
+        setProtocols([]);
+        setVereinigungEntries([]);
+        setVereinigungSettings({ id: 'vereinigung_config', notificationEmails: [] });
+        setOzmForumPosts([]);
+        setWurfmaterialCatalogs([]);
+        setTuevAppointments([]);
+        setTuevSlotFiles([]);
+        setOzmFiles([]);
+        clearClubDataFromLocalStorage();
+        setAuthLoading(false);
+        return;
+      }
+
+      try {
+        const resolved = await resolveProfileForFirebaseUser(firebaseUser);
+        if (!active) return;
+
+        if (resolved.status === 'authenticated') {
+          const cleanProfile = sanitizeUserProfileForClient(resolved.profile);
+          authUserProfileRef.current = cleanProfile;
+          setAuthUserProfile(cleanProfile);
+          setPendingVerificationContext(null);
+        } else if (resolved.status === 'needs-email-verification') {
+          authUserProfileRef.current = null;
+          setAuthUserProfile(null);
+          setPendingVerificationContext({
+            profileId: resolved.profileId,
+            email: resolved.email,
+            name: resolved.name,
+          });
+        } else {
+          // Guard against race while handleLogin/handleRegister finishes linking authUid
+          const inMemory = authUserProfileRef.current;
+          if (!inMemory || inMemory.authUid !== firebaseUser.uid) {
+            authUserProfileRef.current = null;
+            setAuthUserProfile(null);
+          }
+        }
+      } catch (err) {
+        console.error('[Auth] Profilauflösung fehlgeschlagen:', err);
+        const inMemory = authUserProfileRef.current;
+        if (!inMemory || inMemory.authUid !== firebaseUser.uid) {
+          authUserProfileRef.current = null;
+          setAuthUserProfile(null);
+        }
+      } finally {
+        if (active) {
+          setAuthLoading(false);
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Auth state moved above Firestore listeners so subscriptions are gated on signed-in member status.
 
   // Profile-specific inbox emails for notifications
   const userInboxEmails = useMemo(() => {
@@ -487,6 +843,7 @@ export default function App() {
     protocols,
     userInboxEmails,
     activeTab,
+    isAuthenticated: Boolean(authenticatedMemberUid),
   });
 
   // Automatically kick non-praesidium members out of the praesidium tab
@@ -506,11 +863,13 @@ export default function App() {
   };
 
   const handleAddClub = (newClub: Club) => {
+    if (!isPraesidium) return;
     setClubs(prev => [...prev, newClub]);
     dbSaveClub(newClub);
   };
 
   const handleEditClub = (clubId: string, updated: Partial<Club>) => {
+    if (!isPraesidium) return;
     setClubs(prev => {
       const next = prev.map(c => c.id === clubId ? { ...c, ...updated } : c);
       const target = next.find(c => c.id === clubId);
@@ -520,6 +879,7 @@ export default function App() {
   };
 
   const handleDeleteClub = (clubId: string) => {
+    if (!isPraesidium) return;
     setClubs(prev => prev.filter(c => c.id !== clubId));
     dbDeleteClub(clubId);
     // If current user belonged to deleted club, reassign to remaining first club
@@ -533,31 +893,43 @@ export default function App() {
 
   // User management
   const handleUpdateUser = (updated: UserProfile) => {
-    setUsers(prev => prev.map(u => u.id === updated.id ? updated : u));
-    dbSaveUser(updated);
+    const cleanUpdated = sanitizeUserProfileForClient(updated);
+    if (!isPraesidium && cleanUpdated.id !== currentUser.id) return;
+    const previousUser = users.find(u => u.id === cleanUpdated.id);
+    setUsers(prev => prev.map(u => u.id === cleanUpdated.id ? cleanUpdated : u));
+    if (authUserProfileRef.current?.id === cleanUpdated.id) {
+      authUserProfileRef.current = cleanUpdated;
+      setAuthUserProfile(cleanUpdated);
+    }
+    dbSaveUser(cleanUpdated);
+    void syncLoginNameAfterProfileUpdate(previousUser, cleanUpdated);
   };
 
   const handleDeleteUser = (userId: string) => {
+    if (!isPraesidium) return;
+    const target = users.find(u => u.id === userId);
     setUsers(prev => prev.filter(u => u.id !== userId));
     dbDeleteUser(userId);
-    if (currentUserId === userId) {
-      const remaining = users.filter(u => u.id !== userId);
-      if (remaining[0]) {
-        setCurrentUserId(remaining[0].id);
-      }
+    if (target?.name) {
+      void dbDeleteLoginName(target.name);
+    }
+    if (target?.authUid) {
+      void dbDeleteMemberMapping(target.authUid);
+    }
+    if (authUserProfileRef.current?.id === userId) {
+      void handleLogout();
     }
   };
 
-  const handleSwitchUser = (userId: string) => {
-    setCurrentUserId(userId);
-  };
-
   const handleCreateUser = (newUser: UserProfile) => {
-    setUsers(prev => [...prev, newUser]);
-    dbSaveUser(newUser);
+    if (!isPraesidium) return;
+    const cleanUser = sanitizeUserProfileForClient(newUser);
+    setUsers(prev => [...prev, cleanUser]);
+    dbSaveUser(cleanUser);
   };
 
   const handleUpdateUserRole = (userId: string, newRole: PraesidiumRole | null) => {
+    if (!isPraesidium) return;
     setUsers(prev => {
       const next = prev.map(u => u.id === userId ? { ...u, praesidiumRole: newRole } : u);
       const target = next.find(u => u.id === userId);
@@ -577,7 +949,7 @@ export default function App() {
   };
 
   const handleSaveVereinigungSettings = (settings: VereinigungSettings) => {
-    if (!isPraesidium) return;
+    if (!isPraesidium && !canManageVereinigung) return;
     setVereinigungSettings(settings);
     dbSaveVereinigungSettings(settings);
   };
@@ -620,23 +992,44 @@ export default function App() {
     dbDeleteForumPost(postId);
   };
 
-  // Auth handlers
+  // Auth handlers (guarded by active Firebase Auth session)
   const handleLogin = (user: UserProfile) => {
-    setCurrentUserId(user.id);
-    setIsLoggedIn(true);
+    const fbUser = auth.currentUser;
+    if (!fbUser) return;
+    if (user.authUid && user.authUid !== fbUser.uid) return;
+    const cleanProfile = sanitizeUserProfileForClient({
+      ...user,
+      authUid: user.authUid || fbUser.uid,
+    });
+    authUserProfileRef.current = cleanProfile;
+    setAuthUserProfile(cleanProfile);
+    setPendingVerificationContext(null);
+    setUsers(prev => {
+      const exists = prev.some(u => u.id === cleanProfile.id);
+      return exists
+        ? prev.map(u => u.id === cleanProfile.id ? cleanProfile : u)
+        : [cleanProfile, ...prev];
+    });
   };
 
   const handleRegister = (newUser: UserProfile) => {
-    setUsers(prev => {
-      const exists = prev.some(u => u.id === newUser.id || u.email.toLowerCase() === newUser.email.toLowerCase());
-      if (exists) {
-        return prev.map(u => (u.id === newUser.id || u.email.toLowerCase() === newUser.email.toLowerCase()) ? newUser : u);
-      }
-      return [newUser, ...prev];
+    const fbUser = auth.currentUser;
+    if (!fbUser) return;
+    if (newUser.authUid && newUser.authUid !== fbUser.uid) return;
+    const cleanUser = sanitizeUserProfileForClient({
+      ...newUser,
+      authUid: newUser.authUid || fbUser.uid,
     });
-    setCurrentUserId(newUser.id);
-    setIsLoggedIn(true);
-    dbSaveUser(newUser);
+    setUsers(prev => {
+      const exists = prev.some(u => u.id === cleanUser.id || u.email.toLowerCase() === cleanUser.email.toLowerCase());
+      if (exists) {
+        return prev.map(u => (u.id === cleanUser.id || u.email.toLowerCase() === cleanUser.email.toLowerCase()) ? cleanUser : u);
+      }
+      return [cleanUser, ...prev];
+    });
+    authUserProfileRef.current = cleanUser;
+    setAuthUserProfile(cleanUser);
+    setPendingVerificationContext(null);
   };
 
   const handleRatePost = (postId: string, score: number) => {
@@ -809,9 +1202,9 @@ export default function App() {
     dbDeleteExcursion(excursionId);
   };
 
-  const handleAddProtocol = (protocol: MeetingProtocol) => {
-    setProtocols(prev => [protocol, ...prev]);
-    dbSaveProtocol(protocol);
+  const handleAddProtocol = async (protocol: MeetingProtocol): Promise<void> => {
+    const savedMeta = await dbSaveProtocol(protocol);
+    setProtocols(prev => [savedMeta, ...prev.filter(p => p.id !== savedMeta.id)]);
   };
 
   const handleDeleteProtocol = (protocolId: string) => {
@@ -819,50 +1212,48 @@ export default function App() {
       console.warn('Nur Präsidiumsmitglieder dürfen Protokolle löschen.');
       return;
     }
+    const target = protocols.find(p => p.id === protocolId);
     setProtocols(prev => prev.filter(p => p.id !== protocolId));
-    dbDeleteProtocol(protocolId);
+    void dbDeleteProtocol(protocolId, target?.fileId);
   };
 
-  // Vereinigung Baden Pfalz handlers
-  const handleSaveVereinigungEntry = (entry: VereinigungEntry) => {
+  // Vereinigung Baden Pfalz handlers (Präsidium & Vereinigung roles only)
+  const handleSaveVereinigungEntry = async (entry: VereinigungEntry): Promise<void> => {
+    if (!canManageVereinigungNews(currentUser)) return;
     const existing = vereinigungEntries.find(e => e.id === entry.id);
-    if (entry.type === 'news') {
-      if (!canManageVereinigungNews(currentUser)) return;
-    } else {
-      if (existing && !isPraesidium && existing.authorId !== currentUser.id) {
-        return;
-      }
+    if (entry.type !== 'news' && existing && !isPraesidium && existing.authorId !== currentUser.id) {
+      return;
     }
 
+    const savedMeta = await dbSaveVereinigungEntry(entry);
     setVereinigungEntries(prev => {
-      const exists = prev.some(e => e.id === entry.id);
+      const exists = prev.some(e => e.id === savedMeta.id);
       const next = exists
-        ? prev.map(e => e.id === entry.id ? entry : e)
-        : [entry, ...prev];
+        ? prev.map(e => e.id === savedMeta.id ? savedMeta : e)
+        : [savedMeta, ...prev];
       return [...next].sort(
         (a, b) =>
           new Date(b.date).getTime() - new Date(a.date).getTime() ||
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
     });
-    dbSaveVereinigungEntry(entry);
   };
 
   const handleDeleteVereinigungEntry = (entryId: string) => {
+    if (!canManageVereinigungNews(currentUser)) return;
     const target = vereinigungEntries.find(e => e.id === entryId);
     if (!target) return;
 
-    if (target.type === 'news') {
-      if (!canManageVereinigungNews(currentUser)) return;
-    } else {
-      if (!isPraesidium && target.authorId !== currentUser.id) return;
+    if (target.type !== 'news' && !isPraesidium && target.authorId !== currentUser.id) {
+      return;
     }
 
     setVereinigungEntries(prev => prev.filter(e => e.id !== entryId));
-    dbDeleteVereinigungEntry(entryId);
+    void dbDeleteVereinigungEntry(entryId, target.fileId);
   };
 
   const handleAddVereinigungComment = (entryId: string, content: string) => {
+    if (!canManageVereinigungNews(currentUser)) return;
     const trimmed = content.trim().slice(0, 2000);
     if (!trimmed) return;
     const nowIso = new Date().toISOString();
@@ -887,13 +1278,14 @@ export default function App() {
         return updatedTarget;
       });
       if (updatedTarget) {
-        dbSaveVereinigungEntry(updatedTarget);
+        void dbSaveVereinigungEntry(updatedTarget).catch(() => {});
       }
       return next;
     });
   };
 
   const handleDeleteVereinigungComment = (entryId: string, commentId: string) => {
+    if (!canManageVereinigungNews(currentUser)) return;
     setVereinigungEntries(prev => {
       let updatedTarget: VereinigungEntry | undefined;
       const next = prev.map(entry => {
@@ -914,15 +1306,252 @@ export default function App() {
         return updatedTarget;
       });
       if (updatedTarget) {
-        dbSaveVereinigungEntry(updatedTarget);
+        void dbSaveVereinigungEntry(updatedTarget).catch(() => {});
       }
       return next;
     });
   };
 
+  // Oberzugmarschall handlers
+  const handleAddOzmForumPost = (newPost: OzmForumPost) => {
+    setOzmForumPosts(prev => [newPost, ...prev]);
+    dbSaveOzmForumPost(newPost);
+  };
 
-  // If not logged in, show the Login & Registration Portal as the exclusive Landing Screen
-  if (!isLoggedIn) {
+  const handleEditOzmForumPost = (
+    postId: string,
+    updated: {
+      title: string;
+      content: string;
+      category: OzmForumCategory;
+      images?: string[];
+    }
+  ) => {
+    setOzmForumPosts(prev => {
+      let updatedTarget: OzmForumPost | undefined;
+      const next = prev.map(p => {
+        if (p.id !== postId) return p;
+        if (p.authorId !== currentUser.id && !isPraesidium) return p;
+        updatedTarget = {
+          ...p,
+          title: updated.title,
+          content: updated.content,
+          category: updated.category,
+          images: updated.images && updated.images.length > 0 ? updated.images : undefined,
+          updatedAt: new Date().toISOString(),
+        };
+        return updatedTarget;
+      });
+      if (updatedTarget) dbSaveOzmForumPost(updatedTarget);
+      return next;
+    });
+  };
+
+  const handleDeleteOzmForumPost = (postId: string) => {
+    const target = ozmForumPosts.find(p => p.id === postId);
+    if (!target || (target.authorId !== currentUser.id && !isPraesidium)) return;
+    setOzmForumPosts(prev => prev.filter(p => p.id !== postId));
+    dbDeleteOzmForumPost(postId);
+  };
+
+  const handleRateOzmForumPost = (postId: string, score: number) => {
+    setOzmForumPosts(prev => {
+      let updatedTarget: OzmForumPost | undefined;
+      const next = prev.map(post => {
+        if (post.id !== postId) return post;
+        const ratings = post.ratings || [];
+        const existingIdx = ratings.findIndex(r => r.userId === currentUser.id);
+        const updatedRatings = [...ratings];
+        if (existingIdx >= 0) {
+          updatedRatings[existingIdx] = { userId: currentUser.id, score };
+        } else {
+          updatedRatings.push({ userId: currentUser.id, score });
+        }
+        updatedTarget = { ...post, ratings: updatedRatings };
+        return updatedTarget;
+      });
+      if (updatedTarget) dbSaveOzmForumPost(updatedTarget);
+      return next;
+    });
+  };
+
+  const handleUpvoteOzmForumPost = (postId: string) => {
+    setOzmForumPosts(prev => {
+      let updatedTarget: OzmForumPost | undefined;
+      const next = prev.map(post => {
+        if (post.id !== postId) return post;
+        const upvotes = post.upvotes || [];
+        const hasUpvoted = upvotes.includes(currentUser.id);
+        updatedTarget = {
+          ...post,
+          upvotes: hasUpvoted
+            ? upvotes.filter(id => id !== currentUser.id)
+            : [...upvotes, currentUser.id],
+        };
+        return updatedTarget;
+      });
+      if (updatedTarget) dbSaveOzmForumPost(updatedTarget);
+      return next;
+    });
+  };
+
+  const handleVoteOzmPoll = (postId: string, optionId: string) => {
+    setOzmForumPosts(prev => {
+      let updatedTarget: OzmForumPost | undefined;
+      const next = prev.map(post => {
+        if (post.id !== postId || !post.poll) return post;
+        updatedTarget = {
+          ...post,
+          poll: toggleOzmPollVote(post.poll, currentUser.id, optionId),
+        };
+        return updatedTarget;
+      });
+      if (updatedTarget) dbSaveOzmForumPost(updatedTarget);
+      return next;
+    });
+  };
+
+  const handleAddOzmForumComment = (postId: string, content: string) => {
+    const trimmed = content.trim().slice(0, 2000);
+    if (!trimmed) return;
+    setOzmForumPosts(prev => {
+      let updatedTarget: OzmForumPost | undefined;
+      const next = prev.map(post => {
+        if (post.id !== postId) return post;
+        const newComment = {
+          id: `ozmcomm-${Date.now()}`,
+          authorId: currentUser.id,
+          authorName: currentUser.name,
+          authorClubId: currentUser.clubId || '',
+          content: trimmed,
+          createdAt: new Date().toISOString(),
+          upvotes: [],
+        };
+        updatedTarget = {
+          ...post,
+          comments: [...(post.comments || []), newComment].slice(-300),
+        };
+        return updatedTarget;
+      });
+      if (updatedTarget) dbSaveOzmForumPost(updatedTarget);
+      return next;
+    });
+  };
+
+  const handleDeleteOzmForumComment = (postId: string, commentId: string) => {
+    setOzmForumPosts(prev => {
+      let updatedTarget: OzmForumPost | undefined;
+      const next = prev.map(post => {
+        if (post.id !== postId) return post;
+        const target = (post.comments || []).find(c => c.id === commentId);
+        if (!target || (target.authorId !== currentUser.id && !isPraesidium)) return post;
+        updatedTarget = {
+          ...post,
+          comments: (post.comments || []).filter(c => c.id !== commentId),
+        };
+        return updatedTarget;
+      });
+      if (updatedTarget) dbSaveOzmForumPost(updatedTarget);
+      return next;
+    });
+  };
+
+  const handleAddWurfmaterialCatalog = async (catalog: WurfmaterialCatalog): Promise<void> => {
+    setWurfmaterialCatalogs(prev => [catalog, ...prev]);
+    await dbSaveWurfmaterialCatalog(catalog);
+  };
+
+  const handleDeleteWurfmaterialCatalog = (catalogId: string) => {
+    const target = wurfmaterialCatalogs.find(c => c.id === catalogId);
+    if (!target || (target.createdByUserId !== currentUser.id && !isPraesidium)) return;
+    setWurfmaterialCatalogs(prev => prev.filter(c => c.id !== catalogId));
+    dbDeleteWurfmaterialCatalog(catalogId);
+  };
+
+  const handleSaveTuevAppointment = (appointment: TuevAppointment) => {
+    const isExisting = tuevAppointments.some(a => a.id === appointment.id);
+    if (!isExisting && !isPraesidium) return;
+    setTuevAppointments(prev => {
+      const exists = prev.some(a => a.id === appointment.id);
+      const next = exists
+        ? prev.map(a => (a.id === appointment.id ? appointment : a))
+        : [...prev, appointment];
+      return [...next].sort((a, b) => a.date.localeCompare(b.date));
+    });
+    dbSaveTuevAppointment(appointment);
+  };
+
+  const handleSaveTuevSlotFile = async (file: TuevSlotFile): Promise<void> => {
+    setTuevSlotFiles(prev => {
+      const exists = prev.some(f => f.id === file.id);
+      return exists ? prev.map(f => (f.id === file.id ? file : f)) : [...prev, file];
+    });
+    await dbSaveTuevSlotFile(file);
+  };
+
+  const handleDeleteTuevSlotFile = (fileId: string) => {
+    setTuevSlotFiles(prev => prev.filter(f => f.id !== fileId));
+    dbDeleteTuevSlotFile(fileId);
+  };
+
+  const handleDeleteTuevAppointment = (appointmentId: string) => {
+    if (!isPraesidium) return;
+    const target = tuevAppointments.find(a => a.id === appointmentId);
+    if (target) {
+      const fileIds = collectTuevAppointmentFileIds(target);
+      if (fileIds.length > 0) {
+        setTuevSlotFiles(prev => prev.filter(f => !fileIds.includes(f.id)));
+        fileIds.forEach(fid => {
+          dbDeleteTuevSlotFile(fid);
+        });
+      }
+    }
+    setTuevAppointments(prev => prev.filter(a => a.id !== appointmentId));
+    dbDeleteTuevAppointment(appointmentId);
+  };
+
+  const handleSaveOzmFile = async (file: OberzugmarschallFile): Promise<void> => {
+    const existing = ozmFiles.find(f => f.id === file.id);
+    if (existing && existing.authorId !== currentUser.id && !isPraesidium) return;
+    setOzmFiles(prev => {
+      const exists = prev.some(f => f.id === file.id);
+      const next = exists
+        ? prev.map(f => (f.id === file.id ? file : f))
+        : [file, ...prev];
+      return [...next].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+    });
+    await dbSaveOzmFile(file);
+  };
+
+  const handleDeleteOzmFile = (fileId: string) => {
+    const target = ozmFiles.find(f => f.id === fileId);
+    if (!target || (target.authorId !== currentUser.id && !isPraesidium)) return;
+    setOzmFiles(prev => prev.filter(f => f.id !== fileId));
+    dbDeleteOzmFile(fileId);
+  };
+
+
+  // While Firebase Auth restores session on startup
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-6 font-sans">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm px-8 py-7 flex flex-col items-center gap-3 text-center">
+          <div className="w-9 h-9 rounded-full border-3 border-red-200 border-t-red-700 animate-spin" />
+          <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
+            Prüfe Anmeldestatus...
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Verbindung zu Firebase Authentication wird hergestellt.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // If not authenticated via Firebase Auth, show Landing Login & Registration Screen
+  if (!syncedAuthProfile) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans relative overflow-x-hidden w-full max-w-full transition-colors duration-200">
         {/* Heraldic Watermark Background on every page (Screenshot 104014) - Kräftiger dargestellt */}
@@ -931,7 +1560,7 @@ export default function App() {
           className="fixed inset-0 pointer-events-none z-0 flex items-center justify-center overflow-hidden select-none max-w-full"
         >
           <img
-            src="/assets/aistudio/Screenshot_20261021-104014_46b428b6.png"
+            src="/assets/narrenkreis_wappen_wasserzeichen.png"
             alt=""
             className="w-[90vw] max-w-[680px] max-h-[85vh] object-contain opacity-[0.24] dark:opacity-[0.12] filter contrast-125 saturate-110 drop-shadow-sm pointer-events-none"
           />
@@ -951,7 +1580,7 @@ export default function App() {
               title="Offizielle Website: https://narrenkreis-bruchsal.de/"
             >
               <img
-                src="/assets/aistudio/Screenshot_20261021-104615_ee27e84a.png"
+                src="/assets/narrenkreis_logo.png"
                 alt="Narrenkreis Bruchsal Logo"
                 className="w-9 h-11 object-contain shrink-0 drop-shadow-xs group-hover:scale-105 transition-transform"
               />
@@ -981,11 +1610,12 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleShareApp}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-50 hover:bg-red-100 dark:bg-red-950/50 dark:hover:bg-red-900/50 text-red-800 dark:text-red-300 border border-red-200 dark:border-red-900/50 rounded-lg text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-red-50 hover:bg-red-100 dark:bg-red-950/50 dark:hover:bg-red-900/50 text-red-800 dark:text-red-300 border border-red-200 dark:border-red-900/50 rounded-lg text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 title="Diesen Link für Mitglieder kopieren oder per WhatsApp teilen"
               >
                 {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Share2 className="w-3.5 h-3.5 text-red-700 dark:text-red-400" />}
-                <span>{copiedLink ? 'Link kopiert!' : 'App-Link teilen'}</span>
+                <span className="sm:hidden">{copiedLink ? 'Kopiert!' : 'Teilen'}</span>
+                <span className="hidden sm:inline">{copiedLink ? 'Link kopiert!' : 'App-Link teilen'}</span>
               </button>
               <span className="hidden sm:inline text-slate-300 dark:text-slate-700">·</span>
               <button
@@ -1009,9 +1639,11 @@ export default function App() {
 
         {/* Main Landing Login / Register Form */}
         <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 py-8 sm:py-12">
-          <div className="w-full max-w-md mb-4">
-            <PWAInstallBanner />
-          </div>
+          {!isPwaBannerDismissed && (
+            <div className="w-full max-w-md mb-4">
+              <PWAInstallBanner onDismiss={handleDismissPwaBanner} />
+            </div>
+          )}
 
           <div className="text-center mb-6 max-w-md">
             <span className="inline-block px-3 py-1 bg-red-100 dark:bg-red-950/70 text-red-900 dark:text-red-300 text-xs font-bold rounded-full mb-2 border border-red-200/60 dark:border-red-800/60">
@@ -1031,10 +1663,12 @@ export default function App() {
             onClose={() => {}}
             onLogin={handleLogin}
             onRegister={handleRegister}
-            onUpdateUser={handleUpdateUser}
-            users={users}
             clubs={clubs}
             onOpenLegal={handleOpenLegal}
+            initialResetOobCode={resetOobCode}
+            onClearResetParams={handleClearResetParams}
+            pendingVerificationContext={pendingVerificationContext}
+            onClearVerificationContext={() => setPendingVerificationContext(null)}
           />
         </main>
 
@@ -1077,7 +1711,7 @@ export default function App() {
   const isVereinigungWatermark = activeTab === 'vereinigung';
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans relative overflow-x-hidden w-full max-w-full transition-colors duration-200">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans relative overflow-x-clip w-full max-w-full transition-colors duration-200">
       {/* Heraldic Watermark Background: Vereinigung Baden Pfalz Wimpel nur beim entsprechenden Reiter */}
       <div 
         aria-hidden="true"
@@ -1091,7 +1725,7 @@ export default function App() {
           />
         ) : (
           <img
-            src="/assets/aistudio/Screenshot_20261021-104014_46b428b6.png"
+            src="/assets/narrenkreis_wappen_wasserzeichen.png"
             alt=""
             className="w-[90vw] max-w-[680px] max-h-[85vh] object-contain opacity-[0.24] dark:opacity-[0.10] filter contrast-125 saturate-110 drop-shadow-sm pointer-events-none"
           />
@@ -1101,27 +1735,25 @@ export default function App() {
       {/* Realtime Offline Notice */}
       <OfflineIndicator onSyncNow={handleManualSync} />
 
-      {/* Top Bar with the tabs in order */}
-      <div className="relative z-50">
-        <Navbar
-          activeTab={activeTab}
-          onTabChange={handleTabChange}
-          currentUser={currentUser}
-          currentClub={currentClub}
-          onOpenAuthModal={() => setIsAuthModalOpen(true)}
-          onLogout={handleLogout}
-          onShareApp={handleShareApp}
-          copiedLink={copiedLink}
-          unreadCounts={unreadCounts}
-          unreadItems={unreadItems}
-          onMarkAllAsRead={markAllAsRead}
-          onSyncDatabase={handleManualSync}
-          isSyncing={isSyncing}
-          usersCount={users.length}
-          isDarkMode={isDarkMode}
-          onToggleTheme={handleToggleTheme}
-        />
-      </div>
+      {/* Top Bar & Mobile Sticky Tile Navigation */}
+      <Navbar
+        activeTab={activeTab}
+        onTabChange={handleTabChange}
+        currentUser={currentUser}
+        currentClub={currentClub}
+        onOpenAuthModal={() => setIsAuthModalOpen(true)}
+        onLogout={handleLogout}
+        onShareApp={handleShareApp}
+        copiedLink={copiedLink}
+        unreadCounts={unreadCounts}
+        unreadItems={unreadItems}
+        onMarkAllAsRead={markAllAsRead}
+        onSyncDatabase={handleManualSync}
+        isSyncing={isSyncing}
+        usersCount={users.length}
+        isDarkMode={isDarkMode}
+        onToggleTheme={handleToggleTheme}
+      />
 
       {/* Main Container */}
       <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
@@ -1132,132 +1764,226 @@ export default function App() {
 
         {/* Tab 1: FORUM */}
         {activeTab === 'forum' && (
-          <ForumView
-            posts={forumPosts}
-            currentUser={currentUser}
-            users={users}
-            clubs={clubs}
-            onAddPost={handleAddPost}
-            onRatePost={handleRatePost}
-            onUpvotePost={handleUpvotePost}
-            onVotePoll={handleVotePoll}
-            onAddComment={handleAddComment}
-            onEditPost={handleEditPost}
-            onDeletePost={handleDeletePost}
-          />
+          <Suspense
+            fallback={
+              <div className="py-12 flex items-center justify-center text-sm text-slate-500 dark:text-slate-400">
+                Forum wird geladen…
+              </div>
+            }
+          >
+            <ForumView
+              posts={forumPosts}
+              currentUser={currentUser}
+              users={users}
+              clubs={clubs}
+              onAddPost={handleAddPost}
+              onRatePost={handleRatePost}
+              onUpvotePost={handleUpvotePost}
+              onVotePoll={handleVotePoll}
+              onAddComment={handleAddComment}
+              onEditPost={handleEditPost}
+              onDeletePost={handleDeletePost}
+            />
+          </Suspense>
         )}
 
         {/* Tab 2: KALENDER */}
         {activeTab === 'calendar' && (
-          <CalendarView
-            excursions={excursions}
-            clubs={clubs}
-            currentUser={currentUser}
-            onSelectExcursion={() => {}}
-            onOpenCreateExcursion={(defaultDate) => {
-              setCreateEventInitialDate(defaultDate);
-              setIsCreateEventModalOpen(true);
-            }}
-            onAddExcursion={handleAddExcursion}
-            onEditExcursion={handleEditExcursion}
-            onDeleteExcursion={handleDeleteExcursion}
-            onRegisterAttendees={handleRegisterAttendees}
-            onCancelRegistration={handleCancelRegistration}
-            isCreateOpen={isCreateEventModalOpen}
-            onCloseCreate={() => setIsCreateEventModalOpen(false)}
-            initialCreateDate={createEventInitialDate}
-          />
+          <Suspense
+            fallback={
+              <div className="py-12 flex items-center justify-center text-sm text-slate-500 dark:text-slate-400">
+                Kalender wird geladen…
+              </div>
+            }
+          >
+            <CalendarView
+              excursions={excursions}
+              clubs={clubs}
+              currentUser={currentUser}
+              onSelectExcursion={() => {}}
+              onOpenCreateExcursion={(defaultDate) => {
+                setCreateEventInitialDate(defaultDate);
+                setIsCreateEventModalOpen(true);
+              }}
+              onAddExcursion={handleAddExcursion}
+              onEditExcursion={handleEditExcursion}
+              onDeleteExcursion={handleDeleteExcursion}
+              onRegisterAttendees={handleRegisterAttendees}
+              onCancelRegistration={handleCancelRegistration}
+              isCreateOpen={isCreateEventModalOpen}
+              onCloseCreate={() => setIsCreateEventModalOpen(false)}
+              initialCreateDate={createEventInitialDate}
+            />
+          </Suspense>
         )}
 
         {/* Tab 3: VEREINE */}
         {activeTab === 'clubs' && (
-          <ClubDirectory
-            clubs={clubs}
-            users={users}
-            currentUser={currentUser}
-            onSelectClubToJoin={(clubId) => {
-              handleUpdateUser({
-                ...currentUser,
-                clubId
-              });
-              handleTabChange('profile');
-            }}
-            onOpenMessengerForUser={handleOpenMessengerForUser}
-            onNavigateToPraesidium={() => handleTabChange('praesidium')}
-            onSyncDatabase={handleManualSync}
-            isSyncing={isSyncing}
-          />
+          <Suspense
+            fallback={
+              <div className="py-12 flex items-center justify-center text-sm text-slate-500 dark:text-slate-400">
+                Vereine werden geladen…
+              </div>
+            }
+          >
+            <ClubDirectory
+              clubs={clubs}
+              users={users}
+              currentUser={currentUser}
+              onSelectClubToJoin={(clubId) => {
+                handleUpdateUser({
+                  ...currentUser,
+                  clubId
+                });
+                handleTabChange('profile');
+              }}
+              onOpenMessengerForUser={handleOpenMessengerForUser}
+              onNavigateToPraesidium={() => handleTabChange('praesidium')}
+              onSyncDatabase={handleManualSync}
+              isSyncing={isSyncing}
+            />
+          </Suspense>
         )}
 
         {/* Tab 4: PROTOKOLLE */}
         {activeTab === 'protokolle' && (
-          <ProtocolsView
-            protocols={protocols}
-            currentUser={currentUser}
-            onAddProtocol={handleAddProtocol}
-            onDeleteProtocol={handleDeleteProtocol}
-          />
+          <Suspense
+            fallback={
+              <div className="py-12 flex items-center justify-center text-sm text-slate-500 dark:text-slate-400">
+                Protokolle werden geladen…
+              </div>
+            }
+          >
+            <ProtocolsView
+              protocols={protocols}
+              currentUser={currentUser}
+              onAddProtocol={handleAddProtocol}
+              onDeleteProtocol={handleDeleteProtocol}
+            />
+          </Suspense>
         )}
 
-        {/* Tab 5: VEREINIGUNG BADEN PFALZ (Für alle Vereine · Änderungsportal & Verbands-News) */}
+        {/* Tab 5: OBERZUGMARSCHALL (Forum, Wurfmaterial, TÜV Termine, Dateien) */}
+        {activeTab === 'oberzugmarschall' && (
+          <Suspense
+            fallback={
+              <div className="py-12 flex items-center justify-center text-sm text-slate-500 dark:text-slate-400">
+                Bereich wird geladen…
+              </div>
+            }
+          >
+            <OberzugmarschallView
+              currentUser={currentUser}
+              users={users}
+              clubs={clubs}
+              forumPosts={ozmForumPosts}
+              wurfmaterialCatalogs={wurfmaterialCatalogs}
+              tuevAppointments={tuevAppointments}
+              tuevSlotFiles={tuevSlotFiles}
+              ozmFiles={ozmFiles}
+              onAddForumPost={handleAddOzmForumPost}
+              onEditForumPost={handleEditOzmForumPost}
+              onDeleteForumPost={handleDeleteOzmForumPost}
+              onRateForumPost={handleRateOzmForumPost}
+              onUpvoteForumPost={handleUpvoteOzmForumPost}
+              onVoteForumPoll={handleVoteOzmPoll}
+              onAddForumComment={handleAddOzmForumComment}
+              onDeleteForumComment={handleDeleteOzmForumComment}
+              onAddWurfmaterialCatalog={handleAddWurfmaterialCatalog}
+              onDeleteWurfmaterialCatalog={handleDeleteWurfmaterialCatalog}
+              onSaveTuevAppointment={handleSaveTuevAppointment}
+              onDeleteTuevAppointment={handleDeleteTuevAppointment}
+              onSaveTuevSlotFile={handleSaveTuevSlotFile}
+              onDeleteTuevSlotFile={handleDeleteTuevSlotFile}
+              onSaveOzmFile={handleSaveOzmFile}
+              onDeleteOzmFile={handleDeleteOzmFile}
+            />
+          </Suspense>
+        )}
+
+        {/* Tab 6: VEREINIGUNG BADEN PFALZ (Für alle Vereine · Änderungsportal & Verbands-News) */}
         {activeTab === 'vereinigung' && (
-          <VereinigungBadenPfalzSection
-            currentUser={currentUser}
-            users={users}
-            clubs={clubs}
-            entries={vereinigungEntries}
-            additionalNotificationEmails={vereinigungSettings.notificationEmails}
-            activeSubTab={vereinigungSubTab}
-            onSubTabChange={setVereinigungSubTab}
-            onSaveEntry={handleSaveVereinigungEntry}
-            onDeleteEntry={handleDeleteVereinigungEntry}
-            onAddComment={handleAddVereinigungComment}
-            onDeleteComment={handleDeleteVereinigungComment}
-            onSendEmail={handleSendEmail}
-            isCreateOpen={isVereinigungCreateOpen}
-            onOpenCreate={() => setIsVereinigungCreateOpen(true)}
-            onCloseCreate={() => setIsVereinigungCreateOpen(false)}
-          />
+          <Suspense
+            fallback={
+              <div className="py-12 flex items-center justify-center text-sm text-slate-500 dark:text-slate-400">
+                Bereich wird geladen…
+              </div>
+            }
+          >
+            <VereinigungBadenPfalzSection
+              currentUser={currentUser}
+              users={users}
+              clubs={clubs}
+              entries={vereinigungEntries}
+              additionalNotificationEmails={vereinigungSettings.notificationEmails}
+              activeSubTab={vereinigungSubTab}
+              onSubTabChange={setVereinigungSubTab}
+              onSaveEntry={handleSaveVereinigungEntry}
+              onDeleteEntry={handleDeleteVereinigungEntry}
+              onAddComment={handleAddVereinigungComment}
+              onDeleteComment={handleDeleteVereinigungComment}
+              onSendEmail={handleSendEmail}
+              isCreateOpen={isVereinigungCreateOpen}
+              onOpenCreate={() => setIsVereinigungCreateOpen(true)}
+              onCloseCreate={() => setIsVereinigungCreateOpen(false)}
+            />
+          </Suspense>
         )}
 
         {/* Tab 6: PROFIL (Mit Unter-Reitern: Mein Profil & E-Mail Messenger) */}
         {activeTab === 'profile' && (
-          <ProfileView
-            currentUser={currentUser}
-            allUsers={users}
-            clubs={clubs}
-            sentEmails={sentEmails}
-            onUpdateUser={handleUpdateUser}
-            onCreateUser={handleCreateUser}
-            onClearMailbox={handleClearMailbox}
-            onDeleteEmail={handleDeleteEmail}
-            onSendEmail={handleSendEmail}
-            activeSubTab={profileSubTab}
-            onSubTabChange={setProfileSubTab}
-            initialRecipientUserId={messengerTargetUserId}
-          />
+          <Suspense
+            fallback={
+              <div className="py-12 flex items-center justify-center text-sm text-slate-500 dark:text-slate-400">
+                Profil wird geladen…
+              </div>
+            }
+          >
+            <ProfileView
+              currentUser={currentUser}
+              allUsers={users}
+              clubs={clubs}
+              sentEmails={sentEmails}
+              onUpdateUser={handleUpdateUser}
+              onCreateUser={handleCreateUser}
+              onClearMailbox={handleClearMailbox}
+              onDeleteEmail={handleDeleteEmail}
+              onSendEmail={handleSendEmail}
+              activeSubTab={profileSubTab}
+              onSubTabChange={setProfileSubTab}
+              initialRecipientUserId={messengerTargetUserId}
+            />
+          </Suspense>
         )}
 
         {/* Tab 7: PRÄSIDIUM (Ausschließlich für gewählte Präsidiumsmitglieder) */}
         {activeTab === 'praesidium' && isPraesidium && (
-          <PraesidiumView
-            currentUser={currentUser}
-            allUsers={users}
-            clubs={clubs}
-            onAddClub={handleAddClub}
-            onEditClub={handleEditClub}
-            onDeleteClub={handleDeleteClub}
-            onUpdateUserRole={handleUpdateUserRole}
-            onUpdateUserVereinigungRole={handleUpdateUserVereinigungRole}
-            onUpdateClubLogo={handleUpdateClubLogo}
-            onUpdateUser={handleUpdateUser}
-            onDeleteUser={handleDeleteUser}
-            onCreateUser={handleCreateUser}
-            activeSubTab={praesidiumSubTab}
-            onSubTabChange={setPraesidiumSubTab}
-            vereinigungSettings={vereinigungSettings}
-            onSaveVereinigungSettings={handleSaveVereinigungSettings}
-          />
+          <Suspense
+            fallback={
+              <div className="py-12 flex items-center justify-center text-sm text-slate-500 dark:text-slate-400">
+                Präsidiumsbereich wird geladen…
+              </div>
+            }
+          >
+            <PraesidiumView
+              currentUser={currentUser}
+              allUsers={users}
+              clubs={clubs}
+              onAddClub={handleAddClub}
+              onEditClub={handleEditClub}
+              onDeleteClub={handleDeleteClub}
+              onUpdateUserRole={handleUpdateUserRole}
+              onUpdateUserVereinigungRole={handleUpdateUserVereinigungRole}
+              onUpdateClubLogo={handleUpdateClubLogo}
+              onUpdateUser={handleUpdateUser}
+              onDeleteUser={handleDeleteUser}
+              onCreateUser={handleCreateUser}
+              activeSubTab={praesidiumSubTab}
+              onSubTabChange={setPraesidiumSubTab}
+              vereinigungSettings={vereinigungSettings}
+              onSaveVereinigungSettings={handleSaveVereinigungSettings}
+            />
+          </Suspense>
         )}
       </main>
 
@@ -1320,16 +2046,18 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Auth Modal (Login & Registration Portal mit Pflichtfeldern und Impressums-Zustimmung) */}
+      {/* Auth Modal (Login, Registration & Passwort-Reset) */}
       <AuthModal
-        isOpen={isAuthModalOpen}
+        isOpen={isAuthModalOpen || Boolean(resetOobCode)}
         onClose={() => setIsAuthModalOpen(false)}
         onLogin={handleLogin}
         onRegister={handleRegister}
-        onUpdateUser={handleUpdateUser}
-        users={users}
         clubs={clubs}
         onOpenLegal={handleOpenLegal}
+        initialResetOobCode={resetOobCode}
+        onClearResetParams={handleClearResetParams}
+        pendingVerificationContext={pendingVerificationContext}
+        onClearVerificationContext={() => setPendingVerificationContext(null)}
       />
 
       {/* Legal Modal (Impressum & Datenschutzerklärung gemäß § 5 TMG / DSGVO) */}

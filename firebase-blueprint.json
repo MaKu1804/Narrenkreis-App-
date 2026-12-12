@@ -11,13 +11,15 @@
         "category": { "type": "string" },
         "logo": { "type": "string" },
         "color": { "type": "string" },
+        "secondaryColor": { "type": "string" },
         "description": { "type": "string" },
         "memberCount": { "type": "number" },
         "establishedYear": { "type": "number" },
         "location": { "type": "string" },
-        "clubhouseAddress": { "type": "string" }
+        "clubhouseAddress": { "type": "string" },
+        "website": { "type": "string" }
       },
-      "required": ["id", "name", "category"]
+      "required": ["id", "name", "shortName", "category"]
     },
     "User": {
       "title": "User",
@@ -37,12 +39,31 @@
         "isZugmarschall": { "type": "boolean" },
         "avatar": { "type": "string" },
         "joinedDate": { "type": "string" },
+        "authUid": { "type": "string", "maxLength": 128 },
         "hasAcceptedTerms": { "type": "boolean" },
         "address": { "type": "string" },
         "phone": { "type": "string" },
         "bio": { "type": "string" }
       },
       "required": ["id", "name", "email", "clubId", "positionInClub"]
+    },
+    "MemberMapping": {
+      "title": "MemberMapping",
+      "description": "Zuordnung einer Firebase-Authentication-UID zum Mitgliederprofil in users",
+      "type": "object",
+      "properties": {
+        "profileId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["profileId"]
+    },
+    "LoginNameMapping": {
+      "title": "LoginNameMapping",
+      "description": "Zuordnung eines kleingeschriebenen Mitgliedsnamens zur Anmelde-E-Mail-Adresse",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 254 }
+      },
+      "required": ["email"]
     },
     "Protocol": {
       "title": "Protocol",
@@ -54,61 +75,97 @@
         "date": { "type": "string" },
         "meetingType": { "type": "string", "enum": ["Narrenkreissitzung", "Jahreshauptversammlung"] },
         "description": { "type": "string" },
+        "fileId": { "type": "string", "maxLength": 128 },
         "fileName": { "type": "string" },
         "fileSize": { "type": "number" },
         "fileType": { "type": "string" },
         "fileData": { "type": "string" },
+        "chunkCount": { "type": "number" },
         "uploadedByUserId": { "type": "string" },
         "uploadedByUserName": { "type": "string" },
         "uploadedAt": { "type": "string" }
       },
-      "required": ["id", "title", "date", "meetingType", "fileName", "fileData"]
+      "required": ["id", "title", "date", "meetingType", "fileName", "fileSize", "fileType", "uploadedByUserId", "uploadedByUserName", "uploadedAt"]
+    },
+    "FileMetadata": {
+      "title": "FileMetadata",
+      "description": "Metadaten für ausgelagerte Dateien in der Sammlung files (Protokolle und Vereinigungs-Anhänge)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "parentCollection": { "type": "string", "enum": ["protocols", "vereinigungEntries"] },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "fileName": { "type": "string", "maxLength": 260 },
+        "fileType": { "type": "string", "maxLength": 180 },
+        "fileSize": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "ownerUserId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "parentCollection", "parentId", "fileName", "fileType", "fileSize", "chunkCount", "ownerUserId", "createdAt"]
     },
     "ForumPost": {
       "title": "ForumPost",
       "description": "Ein Beitrag oder eine Umfrage im Forum",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "title": { "type": "string" },
-        "content": { "type": "string" },
-        "authorName": { "type": "string" },
-        "authorClub": { "type": "string" },
-        "authorUserId": { "type": "string" },
-        "category": { "type": "string" },
-        "createdAt": { "type": "string" }
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "content": { "type": "string", "maxLength": 10000 },
+        "category": { "type": "string", "enum": ["Allgemein", "Narrenkreis-News", "Umfrage"] },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 128 },
+        "authorClubId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "upvotes": { "type": "array" },
+        "ratings": { "type": "array" },
+        "poll": { "type": "object" },
+        "comments": { "type": "array" }
       },
-      "required": ["id", "title", "content", "authorName", "authorUserId"]
+      "required": ["id", "title", "content", "category", "authorId", "authorName", "authorClubId", "createdAt", "upvotes", "ratings", "comments"]
     },
     "Excursion": {
       "title": "Excursion",
       "description": "Eine Fastnachts-Veranstaltung oder ein Umzug",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "title": { "type": "string" },
-        "date": { "type": "string" },
-        "time": { "type": "string" },
-        "locationName": { "type": "string" },
-        "category": { "type": "string" },
-        "organizerId": { "type": "string" },
-        "organizerName": { "type": "string" }
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "date": { "type": "string", "maxLength": 32 },
+        "time": { "type": "string", "maxLength": 16 },
+        "endTime": { "type": "string", "maxLength": 16 },
+        "locationName": { "type": "string", "maxLength": 200 },
+        "meetingPointDetails": { "type": "string", "maxLength": 1000 },
+        "coordinates": { "type": "object" },
+        "category": { "type": "string", "maxLength": 80 },
+        "comment": { "type": "string", "maxLength": 2000 },
+        "organizerId": { "type": "string", "maxLength": 128 },
+        "organizerName": { "type": "string", "maxLength": 128 },
+        "organizerClubId": { "type": "string", "maxLength": 128 },
+        "maxParticipants": { "type": "number" },
+        "registrations": { "type": "array" }
       },
-      "required": ["id", "title", "date", "locationName", "category"]
+      "required": ["id", "title", "date", "time", "locationName", "category", "organizerId", "organizerName", "organizerClubId", "maxParticipants", "registrations"]
     },
     "SentEmail": {
       "title": "SentEmail",
       "description": "Eine versendete Nachricht über den Messenger",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "fromName": { "type": "string" },
-        "fromEmail": { "type": "string" },
-        "subject": { "type": "string" },
-        "body": { "type": "string" },
-        "sentAt": { "type": "string" }
+        "id": { "type": "string", "maxLength": 128 },
+        "senderUserId": { "type": "string", "maxLength": 128 },
+        "fromName": { "type": "string", "maxLength": 160 },
+        "fromEmail": { "type": "string", "maxLength": 254 },
+        "recipientType": { "type": "string", "enum": ["person", "multiple", "club", "all", "verteiler_praesident", "verteiler_zugmarschall"] },
+        "targetId": { "type": "string", "maxLength": 2000 },
+        "recipientDisplay": { "type": "string", "maxLength": 1000 },
+        "recipientEmails": { "type": "array" },
+        "subject": { "type": "string", "maxLength": 250 },
+        "body": { "type": "string", "maxLength": 20000 },
+        "sentAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["id", "fromName", "fromEmail", "subject", "body", "sentAt"]
+      "required": ["id", "fromName", "fromEmail", "recipientType", "recipientDisplay", "recipientEmails", "subject", "body", "sentAt"]
     },
     "VereinigungEntry": {
       "title": "VereinigungEntry",
@@ -125,10 +182,10 @@
         "clubName": { "type": "string", "maxLength": 160 },
         "status": { "type": "string", "enum": ["Entwurf", "Gemeldet", "Bestätigt"] },
         "linkUrl": { "type": "string", "maxLength": 500 },
+        "fileId": { "type": "string", "maxLength": 128 },
         "attachmentName": { "type": "string", "maxLength": 260 },
         "attachmentSize": { "type": "number" },
         "attachmentType": { "type": "string", "maxLength": 180 },
-        "attachmentData": { "type": "string", "maxLength": 980000 },
         "officeRole": { "type": "string", "maxLength": 120 },
         "newHolderName": { "type": "string", "maxLength": 160 },
         "newHolderAddress": { "type": "string", "maxLength": 240 },
@@ -155,6 +212,148 @@
         "updatedByName": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "notificationEmails"]
+    },
+    "OzmForumPost": {
+      "title": "OzmForumPost",
+      "description": "Thema, Umfrage oder Beitrag mit Bildern im Oberzugmarschall-Forum",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "content": { "type": "string", "maxLength": 10000 },
+        "category": { "type": "string", "enum": ["Allgemein", "Zugstrecke & Sicherheit", "Umfrage", "Wichtig"] },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 128 },
+        "authorClubId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "images": { "type": "array" },
+        "upvotes": { "type": "array" },
+        "ratings": { "type": "array" },
+        "poll": { "type": "object" },
+        "comments": { "type": "array" }
+      },
+      "required": ["id", "title", "content", "category", "authorId", "authorName", "createdAt", "upvotes", "ratings", "comments"]
+    },
+    "WurfmaterialCatalog": {
+      "title": "WurfmaterialCatalog",
+      "description": "Hochgeladener Wurfmaterial-Katalog (meist PDF) mit Name und Kontaktdaten",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 },
+        "contactName": { "type": "string", "maxLength": 160 },
+        "contactPhone": { "type": "string", "maxLength": 80 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "fileName": { "type": "string", "maxLength": 260 },
+        "fileSize": { "type": "number" },
+        "fileType": { "type": "string", "maxLength": 180 },
+        "fileData": { "type": "string", "maxLength": 980000 },
+        "chunkCount": { "type": "number" },
+        "createdByUserId": { "type": "string", "maxLength": 128 },
+        "createdByUserName": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "contactName", "fileName", "fileSize", "fileType", "fileData", "createdByUserId", "createdByUserName", "createdAt"]
+    },
+    "TuevAppointment": {
+      "title": "TuevAppointment",
+      "description": "TÜV-Abnahmetermin mit vom Präsidium festgelegten Zeitslots und Buchungen",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "maxLength": 200 },
+        "location": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "slots": { "type": "array" },
+        "createdByUserId": { "type": "string", "maxLength": 128 },
+        "createdByUserName": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "date", "title", "slots", "createdByUserId", "createdByUserName", "createdAt"]
+    },
+    "TuevSlotFile": {
+      "title": "TuevSlotFile",
+      "description": "Angehängtes Dokument (Brauchtumsgutachten oder Verlängerung) zu einem gebuchten TÜV-Zeitslot",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "appointmentId": { "type": "string", "maxLength": 128 },
+        "slotId": { "type": "string", "maxLength": 128 },
+        "docKind": { "type": "string", "enum": ["brauchtumsgutachten", "verlaengerung"] },
+        "fileName": { "type": "string", "maxLength": 260 },
+        "fileSize": { "type": "number" },
+        "fileType": { "type": "string", "maxLength": 180 },
+        "fileData": { "type": "string", "maxLength": 980000 },
+        "chunkCount": { "type": "number" },
+        "uploadedByUserId": { "type": "string", "maxLength": 128 },
+        "uploadedByUserName": { "type": "string", "maxLength": 128 },
+        "uploadedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id",
+        "appointmentId",
+        "slotId",
+        "docKind",
+        "fileName",
+        "fileSize",
+        "fileType",
+        "fileData",
+        "uploadedByUserId",
+        "uploadedByUserName",
+        "uploadedAt"
+      ]
+    },
+    "TuevSlotFileChunk": {
+      "title": "TuevSlotFileChunk",
+      "description": "Daten-Chunk einer beliebig großen Datei eines TÜV-Zeitslots",
+      "type": "object",
+      "properties": {
+        "chunkIndex": { "type": "number" },
+        "data": { "type": "string", "maxLength": 800000 }
+      },
+      "required": ["chunkIndex", "data"]
+    },
+    "OberzugmarschallFile": {
+      "title": "OberzugmarschallFile",
+      "description": "Direkt erstelltes Dokument oder hochgeladene Datei im Bereich Oberzugmarschall",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "mode": { "type": "string", "enum": ["created", "uploaded"] },
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "textContent": { "type": "string", "maxLength": 50000 },
+        "fileName": { "type": "string", "maxLength": 260 },
+        "fileSize": { "type": "number" },
+        "fileType": { "type": "string", "maxLength": 180 },
+        "fileData": { "type": "string", "maxLength": 980000 },
+        "chunkCount": { "type": "number" },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 128 },
+        "authorClubId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "mode", "authorId", "authorName", "createdAt"]
+    },
+    "SystemDocument": {
+      "title": "SystemDocument",
+      "description": "Interne System-Konfiguration und Seeding-Status (nur Präsidium)",
+      "type": "object",
+      "properties": {
+        "protocolsSeeded": { "type": "boolean" }
+      }
+    },
+    "TestDocument": {
+      "title": "TestDocument",
+      "description": "Diagnose- und Verbindungstest-Dokumente (nur Präsidium)",
+      "type": "object",
+      "properties": {}
     }
   },
   "firestore": {
@@ -166,9 +365,29 @@
       "schema": "User",
       "description": "Registrierte Mitglieder und Präsidium"
     },
+    "/members/{authUid}": {
+      "schema": "MemberMapping",
+      "description": "Zuordnung der Firebase Authentication UID zu einer Profil-ID"
+    },
+    "/loginNames/{nameKey}": {
+      "schema": "LoginNameMapping",
+      "description": "Einzeldokument-Suche von kleingeschriebenem Namen zur E-Mail für den Login"
+    },
     "/protocols/{protocolId}": {
       "schema": "Protocol",
       "description": "Offizielle Sitzungsprotokolle"
+    },
+    "/protocols/{protocolId}/chunks/{chunkId}": {
+      "schema": "TuevSlotFileChunk",
+      "description": "Chunks für beliebig große hochgeladene Protokoll-Dateien (Altbestand)"
+    },
+    "/files/{fileId}": {
+      "schema": "FileMetadata",
+      "description": "Metadaten für ausgelagerte Dateien (Protokolle & Vereinigungs-Anhänge)"
+    },
+    "/files/{fileId}/chunks/{chunkId}": {
+      "schema": "TuevSlotFileChunk",
+      "description": "Chunks (max. 700 KB) für ausgelagerte Dateien bis 10 MB"
     },
     "/forumPosts/{postId}": {
       "schema": "ForumPost",
@@ -186,9 +405,53 @@
       "schema": "VereinigungEntry",
       "description": "News und Änderungsmitteilungen der Vereinigung Baden Pfalz"
     },
+    "/vereinigungEntries/{entryId}/chunks/{chunkId}": {
+      "schema": "TuevSlotFileChunk",
+      "description": "Chunks für beliebig große Anhänge bei Vereinigung-News"
+    },
     "/vereinigungSettings/{settingId}": {
       "schema": "VereinigungSettings",
       "description": "Zusätzliche Benachrichtigungs-E-Mails für das Änderungsportal"
+    },
+    "/ozmForumPosts/{postId}": {
+      "schema": "OzmForumPost",
+      "description": "Themen, Umfragen und Bilder im Oberzugmarschall-Forum"
+    },
+    "/wurfmaterialCatalogs/{catalogId}": {
+      "schema": "WurfmaterialCatalog",
+      "description": "Wurfmaterial-Kataloge mit Kontaktdaten"
+    },
+    "/wurfmaterialCatalogs/{catalogId}/chunks/{chunkId}": {
+      "schema": "TuevSlotFileChunk",
+      "description": "Chunks für beliebig große Wurfmaterial-Kataloge"
+    },
+    "/tuevAppointments/{appointmentId}": {
+      "schema": "TuevAppointment",
+      "description": "TÜV-Termine und Zeitslots für Fastnachtswagen"
+    },
+    "/tuevSlotFiles/{fileId}": {
+      "schema": "TuevSlotFile",
+      "description": "Hochgeladene Brauchtumsgutachten und Verlängerungen zu gebuchten TÜV-Zeitslots"
+    },
+    "/tuevSlotFiles/{fileId}/chunks/{chunkId}": {
+      "schema": "TuevSlotFileChunk",
+      "description": "Chunks für beliebig große hochgeladene TÜV-Dateien"
+    },
+    "/ozmFiles/{fileId}": {
+      "schema": "OberzugmarschallFile",
+      "description": "Direkt erstellte Dokumente und hochgeladene Dateien des Oberzugmarschalls"
+    },
+    "/ozmFiles/{fileId}/chunks/{chunkId}": {
+      "schema": "TuevSlotFileChunk",
+      "description": "Chunks für beliebig große hochgeladene Dateien des Oberzugmarschalls"
+    },
+    "/system/{systemId}": {
+      "schema": "SystemDocument",
+      "description": "Interne System- und Seeding-Metadaten (nur Präsidium)"
+    },
+    "/test/{testId}": {
+      "schema": "TestDocument",
+      "description": "Verbindungsdiagnose-Dokumente (nur Präsidium)"
     }
   }
 }

@@ -1,10 +1,21 @@
 import DOMPurify from 'dompurify';
-import mammoth from 'mammoth';
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { MeetingProtocol } from './clubLogic';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
+
+async function getPdfJs() {
+  if (!pdfjsPromise) {
+    pdfjsPromise = (async () => {
+      const [pdfjsLib, workerMod] = await Promise.all([
+        import('pdfjs-dist'),
+        import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+      ]);
+      pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+      return pdfjsLib;
+    })();
+  }
+  return pdfjsPromise;
+}
 
 export type ProtocolDocumentKind =
   | 'pdf'
@@ -208,6 +219,7 @@ export async function convertDocxToSafeHtml(fileData: string): Promise<string> {
     bytes.byteOffset + bytes.byteLength
   );
 
+  const mammoth = (await import('mammoth')).default;
   const result = await mammoth.convertToHtml({
     arrayBuffer: arrayBuffer as ArrayBuffer,
   });
@@ -219,7 +231,8 @@ export async function convertDocxToSafeHtml(fileData: string): Promise<string> {
   return normalizeDocxHtml(cleanHtml);
 }
 
-export function createPdfLoadingTask(fileData: string) {
+export async function createPdfLoadingTask(fileData: string) {
+  const pdfjsLib = await getPdfJs();
   const bytes = dataUrlToUint8Array(fileData);
   return pdfjsLib.getDocument({
     data: bytes,
@@ -230,7 +243,7 @@ export async function renderPdfPagesAsImages(
   fileData: string,
   scale = 1.6
 ): Promise<string[]> {
-  const loadingTask = createPdfLoadingTask(fileData);
+  const loadingTask = await createPdfLoadingTask(fileData);
   const pdfDoc = await loadingTask.promise;
   const images: string[] = [];
 
@@ -306,12 +319,14 @@ export async function printProtocolDocument(proto: MeetingProtocol): Promise<{
 
   let bodyContentHtml = '';
 
+  const safeFileData = proto.fileData || '';
+
   try {
     if (kind === 'docx') {
-      const safeDocxHtml = await convertDocxToSafeHtml(proto.fileData);
+      const safeDocxHtml = await convertDocxToSafeHtml(safeFileData);
       bodyContentHtml = `<div class="docx-content">${safeDocxHtml || '<p>Dokument enthält keinen darstellbaren Text.</p>'}</div>`;
     } else if (kind === 'pdf') {
-      const pageImages = await renderPdfPagesAsImages(proto.fileData, 1.8);
+      const pageImages = await renderPdfPagesAsImages(safeFileData, 1.8);
       if (pageImages.length === 0) {
         bodyContentHtml = `<p class="notice">Dieses PDF enthält keine druckbaren Seiten.</p>`;
       } else {
@@ -323,9 +338,9 @@ export async function printProtocolDocument(proto: MeetingProtocol): Promise<{
           .join('')}</div>`;
       }
     } else if (kind === 'image') {
-      bodyContentHtml = `<div class="image-content"><img src="${escapeHtml(proto.fileData)}" alt="${escapeHtml(proto.title)}" /></div>`;
+      bodyContentHtml = `<div class="image-content"><img src="${escapeHtml(safeFileData)}" alt="${escapeHtml(proto.title)}" /></div>`;
     } else if (kind === 'text') {
-      const text = decodePlainTextDataUrl(proto.fileData);
+      const text = decodePlainTextDataUrl(safeFileData);
       bodyContentHtml = `<pre class="text-content">${escapeHtml(text)}</pre>`;
     } else {
       bodyContentHtml = `<p class="notice">Dieses Dateiformat (${escapeHtml(proto.fileName)}) kann nicht direkt als Text gedruckt werden. Bitte lade die Originaldatei über den Download-Button herunter.</p>`;

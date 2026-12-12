@@ -3,11 +3,24 @@ import {
   doc, 
   setDoc, 
   deleteDoc, 
+  deleteField,
   getDoc,
   getDocs, 
-  onSnapshot 
+  onSnapshot,
+  query,
+  where,
+  limit
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, auth } from './firebase';
+import {
+  sanitizeUserProfileForClient,
+  sanitizeUsersForClient,
+  normalizeLoginNameKey,
+  normalizeEmail,
+  isValidEmail,
+  LegacyUserRecord,
+  ExistingAuthMappingSnapshot,
+} from './authLogic';
 import { 
   Club, 
   UserProfile, 
@@ -18,6 +31,29 @@ import {
   VereinigungEntry,
   VereinigungSettings
 } from './clubLogic';
+import {
+  OzmForumPost,
+  WurfmaterialCatalog,
+  TuevAppointment,
+  TuevSlotFile,
+  OberzugmarschallFile,
+  FIRESTORE_FILE_CHUNK_SIZE,
+  splitDataUrlIntoChunks,
+  assembleDataUrlFromChunks,
+} from './oberzugmarschallLogic';
+import {
+  FILE_CHUNK_CHAR_LIMIT,
+  StoredFileParentCollection,
+  StoredFileMetadata,
+  FileMigrationPreview,
+  FileMigrationResult,
+  splitPayloadIntoFileChunks,
+  assembleFileChunks,
+  buildDeterministicFileId,
+  doesProtocolNeedFileMigration,
+  doesVereinigungEntryNeedFileMigration,
+  computeFileMigrationPreview,
+} from './fileStorageLogic';
 import { 
   INITIAL_CLUBS, 
   INITIAL_USERS, 
@@ -56,18 +92,23 @@ export interface FirestoreErrorInfo {
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const currentUser = auth.currentUser;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: null,
-      email: null,
-      emailVerified: null,
-      isAnonymous: null,
-      tenantId: null,
-      providerInfo: []
+      userId: currentUser?.uid ?? null,
+      email: currentUser?.email ?? null,
+      emailVerified: currentUser?.emailVerified ?? null,
+      isAnonymous: currentUser?.isAnonymous ?? null,
+      tenantId: currentUser?.tenantId ?? null,
+      providerInfo:
+        currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
     },
     operationType,
-    path
+    path,
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   return errInfo;
@@ -80,6 +121,9 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
  * und Standard-Daten, falls Sammlungen noch leer sind.
  */
 export async function initializeFirestoreData() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   const isAlreadyInit = localStorage.getItem('narrenkreis_firestore_seeded_v3_clean') === 'true';
   if (isAlreadyInit) {
     return;
@@ -94,12 +138,13 @@ export async function initializeFirestoreData() {
         await setDoc(doc(db, 'clubs', club.id), sanitizeForFirestore(club), { merge: true });
       }
     } else {
-      const existingClubIds = new Set(clubsSnap.docs.map(d => d.id));
+      const existingClubsById = new Map(clubsSnap.docs.map(d => [d.id, d.data() as Club]));
       for (const club of INITIAL_CLUBS) {
-        if (!existingClubIds.has(club.id)) {
+        const existingClub = existingClubsById.get(club.id);
+        if (!existingClub) {
           await setDoc(doc(db, 'clubs', club.id), sanitizeForFirestore(club), { merge: true });
-        } else if (club.website) {
-          // Enrich existing club documents with official website if missing
+        } else if (club.website && !existingClub.website) {
+          // Enrich existing club documents with official website only when missing
           await setDoc(doc(db, 'clubs', club.id), { website: club.website }, { merge: true });
         }
       }
@@ -129,7 +174,9 @@ export async function initializeFirestoreData() {
       await setDoc(seedMetaRef, { protocolsSeeded: true }, { merge: true });
     }
 
-    localStorage.setItem('narrenkreis_firestore_seeded_v3_clean', 'true');
+    if (auth.currentUser) {
+      localStorage.setItem('narrenkreis_firestore_seeded_v3_clean', 'true');
+    }
   } catch (err) {
     console.warn('[Firestore Seeding Notice]:', err);
   }
@@ -137,7 +184,9 @@ export async function initializeFirestoreData() {
 
 // ================= REAL-TIME SUBSCRIPTIONS & DIRECT SYNC =================
 
-export async function syncAllFromFirestore(): Promise<{
+export async function syncAllFromFirestore(options?: {
+  includeVereinigung?: boolean;
+}): Promise<{
   users: UserProfile[];
   clubs: Club[];
   protocols: MeetingProtocol[];
@@ -146,21 +195,48 @@ export async function syncAllFromFirestore(): Promise<{
   sentEmails: SentEmail[];
   vereinigungEntries: VereinigungEntry[];
   vereinigungSettings: VereinigungSettings;
+  ozmForumPosts: OzmForumPost[];
+  wurfmaterialCatalogs: WurfmaterialCatalog[];
+  tuevAppointments: TuevAppointment[];
+  tuevSlotFiles: TuevSlotFile[];
+  ozmFiles: OberzugmarschallFile[];
 }> {
+  const includeVereinigung = Boolean(options?.includeVereinigung);
   try {
-    const [uSnap, cSnap, pSnap, fSnap, eSnap, mSnap, vSnap, vsSnap] = await Promise.all([
+    const [
+      uSnap,
+      cSnap,
+      pSnap,
+      fSnap,
+      eSnap,
+      mSnap,
+      vSnap,
+      vsSnap,
+      ozmPostSnap,
+      wurfSnap,
+      tuevSnap,
+      tuevFileSnap,
+      ozmFileSnap,
+    ] = await Promise.all([
       getDocs(collection(db, 'users')),
       getDocs(collection(db, 'clubs')),
       getDocs(collection(db, 'protocols')),
       getDocs(collection(db, 'forumPosts')),
       getDocs(collection(db, 'excursions')),
       getDocs(collection(db, 'sentEmails')),
-      getDocs(collection(db, 'vereinigungEntries')),
-      getDoc(doc(db, 'vereinigungSettings', 'vereinigung_config'))
+      includeVereinigung ? getDocs(collection(db, 'vereinigungEntries')) : Promise.resolve(null),
+      includeVereinigung
+        ? getDoc(doc(db, 'vereinigungSettings', 'vereinigung_config'))
+        : Promise.resolve(null),
+      getDocs(collection(db, 'ozmForumPosts')),
+      getDocs(collection(db, 'wurfmaterialCatalogs')),
+      getDocs(collection(db, 'tuevAppointments')),
+      getDocs(collection(db, 'tuevSlotFiles')),
+      getDocs(collection(db, 'ozmFiles')),
     ]);
 
     const users: UserProfile[] = [];
-    uSnap.forEach(d => users.push(d.data() as UserProfile));
+    uSnap.forEach(d => users.push(sanitizeUserProfileForClient(d.data() as UserProfile)));
 
     const clubs: Club[] = [];
     cSnap.forEach(d => clubs.push(d.data() as Club));
@@ -192,14 +268,49 @@ export async function syncAllFromFirestore(): Promise<{
     sentEmails.sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
 
     const vereinigungEntries: VereinigungEntry[] = [];
-    vSnap.forEach(d => vereinigungEntries.push(d.data() as VereinigungEntry));
-    vereinigungEntries.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime() || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    if (vSnap) {
+      vSnap.forEach(d => vereinigungEntries.push(d.data() as VereinigungEntry));
+      vereinigungEntries.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime() || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    }
 
-    const vereinigungSettings: VereinigungSettings = vsSnap.exists()
+    const vereinigungSettings: VereinigungSettings = vsSnap && vsSnap.exists()
       ? (vsSnap.data() as VereinigungSettings)
       : { id: 'vereinigung_config', notificationEmails: [] };
 
-    return { users, clubs, protocols, forumPosts, excursions, sentEmails, vereinigungEntries, vereinigungSettings };
+    const ozmForumPosts: OzmForumPost[] = [];
+    ozmPostSnap.forEach(d => ozmForumPosts.push(d.data() as OzmForumPost));
+    ozmForumPosts.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    const wurfmaterialCatalogs: WurfmaterialCatalog[] = [];
+    wurfSnap.forEach(d => wurfmaterialCatalogs.push(d.data() as WurfmaterialCatalog));
+    wurfmaterialCatalogs.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    const tuevAppointments: TuevAppointment[] = [];
+    tuevSnap.forEach(d => tuevAppointments.push(d.data() as TuevAppointment));
+    tuevAppointments.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+    const tuevSlotFiles: TuevSlotFile[] = [];
+    tuevFileSnap.forEach(d => tuevSlotFiles.push(d.data() as TuevSlotFile));
+
+    const ozmFiles: OberzugmarschallFile[] = [];
+    ozmFileSnap.forEach(d => ozmFiles.push(d.data() as OberzugmarschallFile));
+    ozmFiles.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    return {
+      users,
+      clubs,
+      protocols,
+      forumPosts,
+      excursions,
+      sentEmails,
+      vereinigungEntries,
+      vereinigungSettings,
+      ozmForumPosts,
+      wurfmaterialCatalogs,
+      tuevAppointments,
+      tuevSlotFiles,
+      ozmFiles
+    };
   } catch (err) {
     console.error('[Firestore syncAllFromFirestore Fehler]:', err);
     throw err;
@@ -211,9 +322,9 @@ export function subscribeToUsers(onUpdate: (users: UserProfile[]) => void) {
     if (!snapshot.empty) {
       const list: UserProfile[] = [];
       snapshot.forEach(docSnap => {
-        list.push(docSnap.data() as UserProfile);
+        list.push(sanitizeUserProfileForClient(docSnap.data() as UserProfile));
       });
-      onUpdate(list);
+      onUpdate(sanitizeUsersForClient(list));
     }
   }, (err) => {
     handleFirestoreError(err, OperationType.GET, 'users');
@@ -322,6 +433,70 @@ export function subscribeToVereinigungSettings(onUpdate: (settings: VereinigungS
   });
 }
 
+export function subscribeToOzmForumPosts(onUpdate: (posts: OzmForumPost[]) => void) {
+  return onSnapshot(collection(db, 'ozmForumPosts'), (snapshot) => {
+    const list: OzmForumPost[] = [];
+    snapshot.forEach(docSnap => {
+      list.push(docSnap.data() as OzmForumPost);
+    });
+    list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    onUpdate(list);
+  }, (err) => {
+    handleFirestoreError(err, OperationType.GET, 'ozmForumPosts');
+  });
+}
+
+export function subscribeToWurfmaterialCatalogs(onUpdate: (catalogs: WurfmaterialCatalog[]) => void) {
+  return onSnapshot(collection(db, 'wurfmaterialCatalogs'), (snapshot) => {
+    const list: WurfmaterialCatalog[] = [];
+    snapshot.forEach(docSnap => {
+      list.push(docSnap.data() as WurfmaterialCatalog);
+    });
+    list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    onUpdate(list);
+  }, (err) => {
+    handleFirestoreError(err, OperationType.GET, 'wurfmaterialCatalogs');
+  });
+}
+
+export function subscribeToTuevAppointments(onUpdate: (appointments: TuevAppointment[]) => void) {
+  return onSnapshot(collection(db, 'tuevAppointments'), (snapshot) => {
+    const list: TuevAppointment[] = [];
+    snapshot.forEach(docSnap => {
+      list.push(docSnap.data() as TuevAppointment);
+    });
+    list.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    onUpdate(list);
+  }, (err) => {
+    handleFirestoreError(err, OperationType.GET, 'tuevAppointments');
+  });
+}
+
+export function subscribeToTuevSlotFiles(onUpdate: (files: TuevSlotFile[]) => void) {
+  return onSnapshot(collection(db, 'tuevSlotFiles'), (snapshot) => {
+    const list: TuevSlotFile[] = [];
+    snapshot.forEach(docSnap => {
+      list.push(docSnap.data() as TuevSlotFile);
+    });
+    onUpdate(list);
+  }, (err) => {
+    handleFirestoreError(err, OperationType.GET, 'tuevSlotFiles');
+  });
+}
+
+export function subscribeToOzmFiles(onUpdate: (files: OberzugmarschallFile[]) => void) {
+  return onSnapshot(collection(db, 'ozmFiles'), (snapshot) => {
+    const list: OberzugmarschallFile[] = [];
+    snapshot.forEach(docSnap => {
+      list.push(docSnap.data() as OberzugmarschallFile);
+    });
+    list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    onUpdate(list);
+  }, (err) => {
+    handleFirestoreError(err, OperationType.GET, 'ozmFiles');
+  });
+}
+
 // ================= HELPER: SANITIZE FOR FIRESTORE =================
 
 /**
@@ -353,7 +528,8 @@ export function sanitizeForFirestore<T>(data: T): T {
 
 export async function dbSaveUser(user: UserProfile): Promise<void> {
   try {
-    const clean = sanitizeForFirestore(user);
+    const sanitized = sanitizeUserProfileForClient(user);
+    const clean = sanitizeForFirestore(sanitized);
     await setDoc(doc(db, 'users', user.id), clean, { merge: true });
   } catch (err) {
     console.error('[Firestore dbSaveUser Fehler]:', err);
@@ -366,6 +542,259 @@ export async function dbDeleteUser(userId: string): Promise<void> {
   } catch (err) {
     console.error('[Firestore dbDeleteUser Fehler]:', err);
   }
+}
+
+// ================= AUTH LOOKUP, LINKING & MIGRATION HELPERS =================
+
+export function isPermissionDeniedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  const msg = (error as { message?: unknown }).message;
+  const codeStr = typeof code === 'string' ? code.toLowerCase() : '';
+  const msgStr = typeof msg === 'string' ? msg.toLowerCase() : '';
+  return codeStr === 'permission-denied' || msgStr.includes('missing or insufficient permissions');
+}
+
+export async function dbGetAllRawUsersForAuth(): Promise<LegacyUserRecord[]> {
+  const snap = await getDocs(collection(db, 'users'));
+  const records: LegacyUserRecord[] = [];
+  snap.forEach((docSnap) => {
+    const data = docSnap.data() as Record<string, unknown>;
+    records.push({
+      id: (typeof data.id === 'string' && data.id) || docSnap.id,
+      name: typeof data.name === 'string' ? data.name : '',
+      email: typeof data.email === 'string' ? data.email : '',
+      authUid: typeof data.authUid === 'string' ? data.authUid : undefined,
+      password: data.password,
+    });
+  });
+  return records;
+}
+
+export async function dbFindRawUserByEmail(email: string): Promise<LegacyUserRecord | null> {
+  const normalized = normalizeEmail(email);
+  if (!normalized) return null;
+
+  try {
+    const exactQ = query(collection(db, 'users'), where('email', '==', normalized), limit(1));
+    const exactSnap = await getDocs(exactQ);
+    if (!exactSnap.empty) {
+      const d = exactSnap.docs[0];
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: (typeof data.id === 'string' && data.id) || d.id,
+        name: typeof data.name === 'string' ? data.name : '',
+        email: typeof data.email === 'string' ? data.email : '',
+        authUid: typeof data.authUid === 'string' ? data.authUid : undefined,
+        password: data.password,
+      };
+    }
+  } catch (err) {
+    console.warn('[Firestore Email-Query Hinweis]:', err);
+  }
+
+  // Fallback for legacy profiles stored with mixed-case email
+  const all = await dbGetAllRawUsersForAuth();
+  return all.find((r) => normalizeEmail(r.email || '') === normalized) || null;
+}
+
+export async function dbFindRawUserByAuthUid(authUid: string): Promise<UserProfile | null> {
+  if (!authUid) return null;
+  const q = query(collection(db, 'users'), where('authUid', '==', authUid), limit(1));
+  const snap = await getDocs(q);
+  if (snap.empty) return null;
+  return sanitizeUserProfileForClient(snap.docs[0].data() as UserProfile);
+}
+
+export async function dbGetUserById(profileId: string): Promise<UserProfile | null> {
+  if (!profileId) return null;
+  const snap = await getDoc(doc(db, 'users', profileId));
+  if (!snap.exists()) return null;
+  return sanitizeUserProfileForClient(snap.data() as UserProfile);
+}
+
+export async function dbGetMemberMapping(authUid: string): Promise<string | null> {
+  if (!authUid) return null;
+  try {
+    const snap = await getDoc(doc(db, 'members', authUid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as { profileId?: unknown };
+    return typeof data.profileId === 'string' && data.profileId ? data.profileId : null;
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      console.warn('[Auth] members-Zuordnung wartet auf Firestore-Regeln (Schritt 2).');
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function dbWriteMemberMapping(authUid: string, profileId: string): Promise<void> {
+  if (!authUid || !profileId) return;
+  try {
+    await setDoc(doc(db, 'members', authUid), { profileId });
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      console.warn('[Auth] Schreibzugriff auf members wartet auf Firestore-Regeln (Schritt 2).');
+      return;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `members/${authUid}`);
+  }
+}
+
+export async function dbDeleteMemberMapping(authUid: string): Promise<void> {
+  if (!authUid) return;
+  try {
+    await deleteDoc(doc(db, 'members', authUid));
+  } catch (err) {
+    if (isPermissionDeniedError(err)) return;
+    console.error('[Firestore dbDeleteMemberMapping Fehler]:', err);
+  }
+}
+
+export async function dbGetLoginNameEmail(
+  nameInput: string
+): Promise<{ email: string | null; permissionDenied?: boolean }> {
+  const key = normalizeLoginNameKey(nameInput);
+  if (!key) return { email: null };
+  try {
+    const snap = await getDoc(doc(db, 'loginNames', key));
+    if (!snap.exists()) return { email: null };
+    const data = snap.data() as { email?: unknown };
+    const email = typeof data.email === 'string' ? normalizeEmail(data.email) : null;
+    return { email };
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      console.warn('[Auth] loginNames-Lookup wartet auf Firestore-Regeln (Schritt 2).');
+      return { email: null, permissionDenied: true };
+    }
+    throw err;
+  }
+}
+
+export async function dbWriteLoginName(name: string, email: string): Promise<void> {
+  const key = normalizeLoginNameKey(name);
+  const normalizedEmail = normalizeEmail(email);
+  if (!key || !normalizedEmail) return;
+  try {
+    await setDoc(doc(db, 'loginNames', key), { email: normalizedEmail });
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      console.warn('[Auth] Schreibzugriff auf loginNames wartet auf Firestore-Regeln (Schritt 2).');
+      return;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `loginNames/${key}`);
+  }
+}
+
+export async function dbDeleteLoginName(name: string): Promise<void> {
+  const key = normalizeLoginNameKey(name);
+  if (!key) return;
+  try {
+    await deleteDoc(doc(db, 'loginNames', key));
+  } catch (err) {
+    if (isPermissionDeniedError(err)) return;
+    console.error('[Firestore dbDeleteLoginName Fehler]:', err);
+  }
+}
+
+export async function dbGetAuthMappingSnapshot(): Promise<ExistingAuthMappingSnapshot> {
+  const membersByUid = new Map<string, string>();
+  const loginNamesByKey = new Map<string, string>();
+
+  try {
+    const membersSnap = await getDocs(collection(db, 'members'));
+    membersSnap.forEach((d) => {
+      const data = d.data() as { profileId?: unknown };
+      if (typeof data.profileId === 'string' && data.profileId.trim()) {
+        membersByUid.set(d.id, data.profileId.trim());
+      }
+    });
+  } catch (err) {
+    if (!isPermissionDeniedError(err)) {
+      console.warn('[Firestore members Snapshot Hinweis]:', err);
+    }
+  }
+
+  try {
+    const loginNamesSnap = await getDocs(collection(db, 'loginNames'));
+    loginNamesSnap.forEach((d) => {
+      const data = d.data() as { email?: unknown };
+      if (typeof data.email === 'string' && data.email.trim()) {
+        loginNamesByKey.set(d.id, normalizeEmail(data.email));
+      }
+    });
+  } catch (err) {
+    if (!isPermissionDeniedError(err)) {
+      console.warn('[Firestore loginNames Snapshot Hinweis]:', err);
+    }
+  }
+
+  return { membersByUid, loginNamesByKey };
+}
+
+/**
+ * Ensures both members/{authUid} and loginNames/{lowercaseName} exist and match
+ * for a signed-in member. Creates any missing or outdated entry cleanly.
+ */
+export async function dbEnsureMemberAndLoginMappings(params: {
+  authUid: string;
+  profile: Pick<UserProfile, 'id' | 'name' | 'email'>;
+  fallbackEmail?: string | null;
+}): Promise<void> {
+  const { authUid, profile, fallbackEmail } = params;
+  if (!authUid || !profile?.id) return;
+
+  const tasks: Promise<void>[] = [];
+
+  const existingMemberProfileId = await dbGetMemberMapping(authUid);
+  if (existingMemberProfileId !== profile.id) {
+    tasks.push(dbWriteMemberMapping(authUid, profile.id));
+  }
+
+  const targetEmail = normalizeEmail(profile.email || fallbackEmail || '');
+  const trimmedName = (profile.name || '').trim();
+  if (trimmedName && isValidEmail(targetEmail)) {
+    const existingLogin = await dbGetLoginNameEmail(trimmedName);
+    if (!existingLogin.permissionDenied && existingLogin.email !== targetEmail) {
+      tasks.push(dbWriteLoginName(trimmedName, targetEmail));
+    }
+  }
+
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
+}
+
+/**
+ * Links a Firebase Auth UID to a Firestore user profile, writes members/{uid} and
+ * loginNames/{lowercaseName}, and removes any legacy plaintext password field.
+ */
+export async function dbLinkUserAuthAndCleanupLegacy(params: {
+  profileId: string;
+  authUid: string;
+  email: string;
+  name?: string;
+}): Promise<UserProfile | null> {
+  const { profileId, authUid, email, name } = params;
+  const normalizedEmail = normalizeEmail(email);
+
+  await setDoc(
+    doc(db, 'users', profileId),
+    {
+      authUid,
+      email: normalizedEmail,
+      password: deleteField(),
+    },
+    { merge: true }
+  );
+
+  await Promise.all([
+    dbWriteMemberMapping(authUid, profileId),
+    name ? dbWriteLoginName(name, normalizedEmail) : Promise.resolve(),
+  ]);
+
+  return dbGetUserById(profileId);
 }
 
 export async function dbSaveClub(club: Club): Promise<void> {
@@ -385,33 +814,326 @@ export async function dbDeleteClub(clubId: string): Promise<void> {
   }
 }
 
-export async function dbSaveProtocol(proto: MeetingProtocol): Promise<void> {
-  try {
-    const clean = sanitizeForFirestore(proto);
-    await setDoc(doc(db, 'protocols', proto.id), clean, { merge: true });
-  } catch (err) {
-    console.error('[Firestore dbSaveProtocol Fehler]:', err);
+// ================= GENERIC CHUNKED FILE STORAGE HELPERS =================
+
+async function deleteSubcollectionChunks(collectionName: string, docId: string, startFromIndex = 0): Promise<void> {
+  const chunksSnap = await getDocs(collection(db, collectionName, docId, 'chunks'));
+  if (chunksSnap.empty) return;
+
+  const docsToDelete = startFromIndex > 0
+    ? chunksSnap.docs.filter(d => {
+        const idx = (d.data() as { chunkIndex?: number })?.chunkIndex;
+        return typeof idx === 'number' && idx >= startFromIndex;
+      })
+    : chunksSnap.docs;
+
+  const BATCH_SIZE = 8;
+  for (let i = 0; i < docsToDelete.length; i += BATCH_SIZE) {
+    await Promise.all(docsToDelete.slice(i, i + BATCH_SIZE).map(d => deleteDoc(d.ref)));
   }
 }
 
-export async function dbDeleteProtocol(protoId: string): Promise<void> {
+async function saveChunkedCollectionDoc<T extends Record<string, any>>(params: {
+  collectionName: string;
+  docId: string;
+  record: T;
+  dataField: keyof T & string;
+  chunkCountField: keyof T & string;
+  merge?: boolean;
+}): Promise<void> {
+  const { collectionName, docId, record, dataField, chunkCountField, merge = false } = params;
+  const rawData = typeof record[dataField] === 'string' ? (record[dataField] as string) : '';
+  const existingChunkCount = typeof record[chunkCountField] === 'number' ? (record[chunkCountField] as number) : 0;
+
+  // Case 1: Large payload -> write/update header doc first so parent ownership exists for chunk rules, then write chunks
+  if (rawData.length > FIRESTORE_FILE_CHUNK_SIZE) {
+    const chunks = splitDataUrlIntoChunks(rawData, FIRESTORE_FILE_CHUNK_SIZE);
+    const headerDoc = sanitizeForFirestore({
+      ...record,
+      [dataField]: '',
+      [chunkCountField]: chunks.length,
+    });
+    if (merge) {
+      await setDoc(doc(db, collectionName, docId), headerDoc, { merge: true });
+    } else {
+      await setDoc(doc(db, collectionName, docId), headerDoc);
+    }
+
+    const BATCH_SIZE = 4;
+    for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
+      const batch = chunks.slice(i, i + BATCH_SIZE);
+      await Promise.all(
+        batch.map((chunkData, offset) => {
+          const chunkIndex = i + offset;
+          return setDoc(
+            doc(db, collectionName, docId, 'chunks', String(chunkIndex)),
+            { chunkIndex, data: chunkData }
+          );
+        })
+      );
+    }
+
+    await deleteSubcollectionChunks(collectionName, docId, chunks.length);
+    return;
+  }
+
+  // Case 2: Metadata/comment update on already chunked doc -> preserve existing chunks
+  if (!rawData && existingChunkCount > 0) {
+    const headerDoc = sanitizeForFirestore({
+      ...record,
+      [dataField]: '',
+      [chunkCountField]: existingChunkCount,
+    });
+    if (merge) {
+      await setDoc(doc(db, collectionName, docId), headerDoc, { merge: true });
+    } else {
+      await setDoc(doc(db, collectionName, docId), headerDoc);
+    }
+    return;
+  }
+
+  // Case 3: Inline payload (or no file attached) -> write directly and clean up any old chunks
+  const cleanPayload = sanitizeForFirestore(
+    rawData
+      ? { ...record, [chunkCountField]: 0 }
+      : { ...record, [chunkCountField]: undefined }
+  );
+  if (merge) {
+    await setDoc(doc(db, collectionName, docId), cleanPayload, { merge: true });
+  } else {
+    await setDoc(doc(db, collectionName, docId), cleanPayload);
+  }
+  await deleteSubcollectionChunks(collectionName, docId, 0);
+}
+
+async function loadChunkedField(
+  collectionName: string,
+  docId: string,
+  dataField: string
+): Promise<string | null> {
+  const snap = await getDoc(doc(db, collectionName, docId));
+  if (!snap.exists()) return null;
+  const docData = snap.data() as Record<string, any>;
+  if (typeof docData[dataField] === 'string' && docData[dataField].length > 0) {
+    return docData[dataField] as string;
+  }
+  const chunksSnap = await getDocs(collection(db, collectionName, docId, 'chunks'));
+  if (chunksSnap.empty) return null;
+  const chunkList: Array<{ chunkIndex: number; data: string }> = [];
+  chunksSnap.forEach(cSnap => {
+    chunkList.push(cSnap.data() as { chunkIndex: number; data: string });
+  });
+  const assembled = assembleDataUrlFromChunks(chunkList);
+  return assembled || null;
+}
+
+function omitRecordFields<T extends Record<string, any>>(
+  record: T,
+  keysToOmit: string[]
+): Record<string, any> {
+  const copy: Record<string, any> = { ...record };
+  for (const key of keysToOmit) {
+    delete copy[key];
+  }
+  return copy;
+}
+
+// ================= EXTERNALIZED FILES COLLECTION =================
+
+export async function dbSaveStoredFile(params: {
+  fileId: string;
+  parentCollection: StoredFileParentCollection;
+  parentId: string;
+  fileName: string;
+  fileType: string;
+  fileSize: number;
+  dataUrl: string;
+  ownerUserId: string;
+  createdAt?: string;
+}): Promise<StoredFileMetadata> {
+  const {
+    fileId,
+    parentCollection,
+    parentId,
+    fileName,
+    fileType,
+    fileSize,
+    dataUrl,
+    ownerUserId,
+    createdAt,
+  } = params;
+
+  const chunks = splitPayloadIntoFileChunks(dataUrl, FILE_CHUNK_CHAR_LIMIT);
+  const nowIso = new Date().toISOString();
+  const metadata: StoredFileMetadata = {
+    id: fileId,
+    parentCollection,
+    parentId,
+    fileName: fileName || 'datei',
+    fileType: fileType || 'application/octet-stream',
+    fileSize: typeof fileSize === 'number' && fileSize >= 0 ? fileSize : 0,
+    chunkCount: chunks.length,
+    ownerUserId: ownerUserId || '',
+    createdAt: createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  await setDoc(doc(db, 'files', fileId), sanitizeForFirestore(metadata));
+
+  const BATCH_SIZE = 4;
+  for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
+    const batch = chunks.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map((chunkData, offset) => {
+        const chunkIndex = i + offset;
+        return setDoc(doc(db, 'files', fileId, 'chunks', String(chunkIndex)), {
+          chunkIndex,
+          data: chunkData,
+        });
+      })
+    );
+  }
+
+  await deleteSubcollectionChunks('files', fileId, chunks.length);
+  return metadata;
+}
+
+export async function dbGetFileData(fileId: string): Promise<string | null> {
+  if (!fileId) return null;
   try {
+    const chunksSnap = await getDocs(collection(db, 'files', fileId, 'chunks'));
+    if (chunksSnap.empty) return null;
+    const chunkList: Array<{ chunkIndex: number; data: string }> = [];
+    chunksSnap.forEach((cSnap) => {
+      chunkList.push(cSnap.data() as { chunkIndex: number; data: string });
+    });
+    const assembled = assembleFileChunks(chunkList);
+    return assembled || null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `files/${fileId}/chunks`);
+    return null;
+  }
+}
+
+export async function dbDeleteStoredFile(fileId: string): Promise<void> {
+  if (!fileId) return;
+  try {
+    await deleteSubcollectionChunks('files', fileId);
+    await deleteDoc(doc(db, 'files', fileId));
+  } catch (err) {
+    if (!isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.DELETE, `files/${fileId}`);
+    }
+  }
+}
+
+// ================= PROTOCOLS CRUD =================
+
+export async function dbGetProtocolData(
+  protoId: string,
+  knownFileId?: string
+): Promise<string | null> {
+  try {
+    let resolvedFileId = knownFileId;
+    if (!resolvedFileId) {
+      const snap = await getDoc(doc(db, 'protocols', protoId));
+      if (!snap.exists()) return null;
+      const data = snap.data() as MeetingProtocol;
+      resolvedFileId = data.fileId;
+      if (!resolvedFileId && typeof data.fileData === 'string' && data.fileData.length > 0) {
+        return data.fileData;
+      }
+    }
+
+    if (resolvedFileId) {
+      const fromFiles = await dbGetFileData(resolvedFileId);
+      if (fromFiles) return fromFiles;
+    }
+
+    return await loadChunkedField('protocols', protoId, 'fileData');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `protocols/${protoId}`);
+    return null;
+  }
+}
+
+export async function dbSaveProtocol(proto: MeetingProtocol): Promise<MeetingProtocol> {
+  try {
+    const rawData = typeof proto.fileData === 'string' ? proto.fileData : '';
+    const targetFileId =
+      proto.fileId || (rawData ? buildDeterministicFileId('protocols', proto.id) : undefined);
+
+    const headerRecord = omitRecordFields(
+      {
+        ...proto,
+        fileId: targetFileId,
+      },
+      ['fileData', 'chunkCount']
+    );
+
+    await setDoc(doc(db, 'protocols', proto.id), sanitizeForFirestore(headerRecord));
+
+    if (rawData && targetFileId) {
+      await dbSaveStoredFile({
+        fileId: targetFileId,
+        parentCollection: 'protocols',
+        parentId: proto.id,
+        fileName: proto.fileName,
+        fileType: proto.fileType || 'application/octet-stream',
+        fileSize: proto.fileSize || 0,
+        dataUrl: rawData,
+        ownerUserId: proto.uploadedByUserId,
+        createdAt: proto.uploadedAt,
+      });
+      await deleteSubcollectionChunks('protocols', proto.id, 0);
+    }
+
+    return headerRecord as MeetingProtocol;
+  } catch (err) {
+    console.error('[Firestore dbSaveProtocol Fehler]:', err);
+    throw err;
+  }
+}
+
+export async function dbDeleteProtocol(
+  protoId: string,
+  knownFileId?: string
+): Promise<void> {
+  try {
+    let resolvedFileId = knownFileId;
+    if (!resolvedFileId) {
+      try {
+        const snap = await getDoc(doc(db, 'protocols', protoId));
+        if (snap.exists()) {
+          resolvedFileId = (snap.data() as MeetingProtocol).fileId;
+        }
+      } catch {
+        // Ignore lookup error before delete
+      }
+    }
+
+    if (resolvedFileId) {
+      await dbDeleteStoredFile(resolvedFileId);
+    }
+    await deleteSubcollectionChunks('protocols', protoId);
     await deleteDoc(doc(db, 'protocols', protoId));
     // Als gelöscht markieren und Protokoll-Seeding dauerhaft sperren
     await setDoc(doc(db, 'system', 'seed_state'), {
       protocolsSeeded: true
     }, { merge: true });
 
-    // LocalStorage Tracking damit beim Reload kein Re-Init erfolgt
-    try {
-      const saved = localStorage.getItem('narrenkreis_bruchsal_v3_clean_deleted_protocols') || '[]';
-      const deleted: string[] = JSON.parse(saved);
-      if (!deleted.includes(protoId)) {
-        deleted.push(protoId);
-        localStorage.setItem('narrenkreis_bruchsal_v3_clean_deleted_protocols', JSON.stringify(deleted));
+    // LocalStorage Tracking damit beim Reload kein Re-Init erfolgt (nur angemeldet)
+    if (auth.currentUser) {
+      try {
+        const saved = localStorage.getItem('narrenkreis_bruchsal_v3_clean_deleted_protocols') || '[]';
+        const deleted: string[] = JSON.parse(saved);
+        if (!deleted.includes(protoId)) {
+          deleted.push(protoId);
+          localStorage.setItem('narrenkreis_bruchsal_v3_clean_deleted_protocols', JSON.stringify(deleted));
+        }
+      } catch {
+        // Ignore
       }
-    } catch {
-      // Ignore
     }
   } catch (err) {
     console.error('[Firestore dbDeleteProtocol Fehler]:', err);
@@ -469,21 +1191,297 @@ export async function dbDeleteSentEmail(emailId: string): Promise<void> {
   }
 }
 
-export async function dbSaveVereinigungEntry(entry: VereinigungEntry): Promise<void> {
+export async function dbGetVereinigungAttachmentData(
+  entryId: string,
+  knownFileId?: string
+): Promise<string | null> {
   try {
-    const clean = sanitizeForFirestore(entry);
-    await setDoc(doc(db, 'vereinigungEntries', entry.id), clean, { merge: true });
+    let resolvedFileId = knownFileId;
+    if (!resolvedFileId) {
+      const snap = await getDoc(doc(db, 'vereinigungEntries', entryId));
+      if (!snap.exists()) return null;
+      const data = snap.data() as VereinigungEntry;
+      resolvedFileId = data.fileId;
+      if (!resolvedFileId && typeof data.attachmentData === 'string' && data.attachmentData.length > 0) {
+        return data.attachmentData;
+      }
+    }
+
+    if (resolvedFileId) {
+      const fromFiles = await dbGetFileData(resolvedFileId);
+      if (fromFiles) return fromFiles;
+    }
+
+    return await loadChunkedField('vereinigungEntries', entryId, 'attachmentData');
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `vereinigungEntries/${entry.id}`);
+    handleFirestoreError(err, OperationType.GET, `vereinigungEntries/${entryId}`);
+    return null;
   }
 }
 
-export async function dbDeleteVereinigungEntry(entryId: string): Promise<void> {
+export async function dbSaveVereinigungEntry(
+  entry: VereinigungEntry
+): Promise<VereinigungEntry> {
   try {
+    const rawData = typeof entry.attachmentData === 'string' ? entry.attachmentData : '';
+    const hasNewAttachmentData = rawData.length > 0;
+    const hasAttachmentMeta = Boolean(entry.attachmentName);
+
+    let previousFileId: string | undefined;
+    try {
+      const existingSnap = await getDoc(doc(db, 'vereinigungEntries', entry.id));
+      if (existingSnap.exists()) {
+        previousFileId = (existingSnap.data() as VereinigungEntry).fileId;
+      }
+    } catch {
+      // Ignore pre-check error
+    }
+
+    const targetFileId = hasNewAttachmentData
+      ? entry.fileId || buildDeterministicFileId('vereinigungEntries', entry.id)
+      : hasAttachmentMeta
+        ? entry.fileId
+        : undefined;
+
+    if (previousFileId && (!targetFileId || previousFileId !== targetFileId)) {
+      await dbDeleteStoredFile(previousFileId);
+    }
+
+    const cleanEntry = omitRecordFields(
+      {
+        ...entry,
+        fileId: targetFileId,
+        attachmentName: hasAttachmentMeta ? entry.attachmentName : undefined,
+        attachmentSize: hasAttachmentMeta ? entry.attachmentSize : undefined,
+        attachmentType: hasAttachmentMeta ? entry.attachmentType : undefined,
+      },
+      ['attachmentData', 'attachmentChunkCount']
+    );
+
+    await setDoc(doc(db, 'vereinigungEntries', entry.id), sanitizeForFirestore(cleanEntry));
+
+    if (hasNewAttachmentData && targetFileId) {
+      await dbSaveStoredFile({
+        fileId: targetFileId,
+        parentCollection: 'vereinigungEntries',
+        parentId: entry.id,
+        fileName: entry.attachmentName || 'Anhang',
+        fileType: entry.attachmentType || 'application/octet-stream',
+        fileSize: entry.attachmentSize || 0,
+        dataUrl: rawData,
+        ownerUserId: entry.authorId,
+        createdAt: entry.createdAt,
+      });
+      await deleteSubcollectionChunks('vereinigungEntries', entry.id, 0);
+    }
+
+    return cleanEntry as VereinigungEntry;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `vereinigungEntries/${entry.id}`);
+    throw err;
+  }
+}
+
+export async function dbDeleteVereinigungEntry(
+  entryId: string,
+  knownFileId?: string
+): Promise<void> {
+  try {
+    let resolvedFileId = knownFileId;
+    if (!resolvedFileId) {
+      try {
+        const snap = await getDoc(doc(db, 'vereinigungEntries', entryId));
+        if (snap.exists()) {
+          resolvedFileId = (snap.data() as VereinigungEntry).fileId;
+        }
+      } catch {
+        // Ignore lookup error
+      }
+    }
+
+    if (resolvedFileId) {
+      await dbDeleteStoredFile(resolvedFileId);
+    }
+    await deleteSubcollectionChunks('vereinigungEntries', entryId);
     await deleteDoc(doc(db, 'vereinigungEntries', entryId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `vereinigungEntries/${entryId}`);
   }
+}
+
+// ================= ONE-TIME IDEMPOTENT FILE MIGRATION =================
+
+export async function getFileMigrationPreviewStats(): Promise<FileMigrationPreview> {
+  const [protocolsSnap, vereinigungSnap] = await Promise.all([
+    getDocs(collection(db, 'protocols')),
+    getDocs(collection(db, 'vereinigungEntries')),
+  ]);
+
+  const protocols: MeetingProtocol[] = [];
+  protocolsSnap.forEach((d) => protocols.push(d.data() as MeetingProtocol));
+
+  const vereinigungEntries: VereinigungEntry[] = [];
+  vereinigungSnap.forEach((d) => vereinigungEntries.push(d.data() as VereinigungEntry));
+
+  return computeFileMigrationPreview(protocols, vereinigungEntries);
+}
+
+export async function runFileStorageMigration(
+  onProgress?: (current: number, total: number, label: string) => void
+): Promise<FileMigrationResult> {
+  const [protocolsSnap, vereinigungSnap] = await Promise.all([
+    getDocs(collection(db, 'protocols')),
+    getDocs(collection(db, 'vereinigungEntries')),
+  ]);
+
+  const protocols: MeetingProtocol[] = [];
+  protocolsSnap.forEach((d) => protocols.push(d.data() as MeetingProtocol));
+
+  const vereinigungEntries: VereinigungEntry[] = [];
+  vereinigungSnap.forEach((d) => vereinigungEntries.push(d.data() as VereinigungEntry));
+
+  const pendingProtocols = protocols.filter((p) => doesProtocolNeedFileMigration(p));
+  const pendingVereinigung = vereinigungEntries.filter((e) =>
+    doesVereinigungEntryNeedFileMigration(e)
+  );
+
+  const totalPending = pendingProtocols.length + pendingVereinigung.length;
+  let processed = 0;
+  let migratedProtocols = 0;
+  let migratedVereinigung = 0;
+  let skippedCount = 0;
+  const errors: FileMigrationResult['errors'] = [];
+
+  for (const proto of pendingProtocols) {
+    processed += 1;
+    onProgress?.(processed, totalPending, `Protokoll: ${proto.title}`);
+
+    try {
+      const payload =
+        (typeof proto.fileData === 'string' && proto.fileData.length > 0
+          ? proto.fileData
+          : await loadChunkedField('protocols', proto.id, 'fileData')) || '';
+
+      if (!payload) {
+        if (proto.fileId) {
+          const cleanProto = omitRecordFields(proto, ['fileData', 'chunkCount']);
+          await setDoc(doc(db, 'protocols', proto.id), sanitizeForFirestore(cleanProto));
+          await deleteSubcollectionChunks('protocols', proto.id);
+          migratedProtocols += 1;
+        } else {
+          skippedCount += 1;
+        }
+        continue;
+      }
+
+      const targetFileId = proto.fileId || buildDeterministicFileId('protocols', proto.id);
+      const cleanProto = omitRecordFields(
+        {
+          ...proto,
+          fileId: targetFileId,
+        },
+        ['fileData', 'chunkCount']
+      );
+
+      await setDoc(doc(db, 'protocols', proto.id), sanitizeForFirestore(cleanProto));
+      await dbSaveStoredFile({
+        fileId: targetFileId,
+        parentCollection: 'protocols',
+        parentId: proto.id,
+        fileName: proto.fileName,
+        fileType: proto.fileType || 'application/octet-stream',
+        fileSize: proto.fileSize || 0,
+        dataUrl: payload,
+        ownerUserId: proto.uploadedByUserId,
+        createdAt: proto.uploadedAt,
+      });
+      await deleteSubcollectionChunks('protocols', proto.id);
+      migratedProtocols += 1;
+    } catch (err) {
+      errors.push({
+        collection: 'protocols',
+        id: proto.id,
+        title: proto.title,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  for (const entry of pendingVereinigung) {
+    processed += 1;
+    onProgress?.(processed, totalPending, `Vereinigung: ${entry.title}`);
+
+    try {
+      const payload =
+        (typeof entry.attachmentData === 'string' && entry.attachmentData.length > 0
+          ? entry.attachmentData
+          : await loadChunkedField('vereinigungEntries', entry.id, 'attachmentData')) || '';
+
+      if (!payload) {
+        if (entry.fileId) {
+          const cleanEntry = omitRecordFields(entry, [
+            'attachmentData',
+            'attachmentChunkCount',
+          ]);
+          await setDoc(
+            doc(db, 'vereinigungEntries', entry.id),
+            sanitizeForFirestore(cleanEntry)
+          );
+          await deleteSubcollectionChunks('vereinigungEntries', entry.id);
+          migratedVereinigung += 1;
+        } else {
+          skippedCount += 1;
+        }
+        continue;
+      }
+
+      const targetFileId =
+        entry.fileId || buildDeterministicFileId('vereinigungEntries', entry.id);
+      const cleanEntry = omitRecordFields(
+        {
+          ...entry,
+          fileId: targetFileId,
+        },
+        ['attachmentData', 'attachmentChunkCount']
+      );
+
+      await setDoc(
+        doc(db, 'vereinigungEntries', entry.id),
+        sanitizeForFirestore(cleanEntry)
+      );
+      await dbSaveStoredFile({
+        fileId: targetFileId,
+        parentCollection: 'vereinigungEntries',
+        parentId: entry.id,
+        fileName: entry.attachmentName || 'Anhang',
+        fileType: entry.attachmentType || 'application/octet-stream',
+        fileSize: entry.attachmentSize || 0,
+        dataUrl: payload,
+        ownerUserId: entry.authorId,
+        createdAt: entry.createdAt,
+      });
+      await deleteSubcollectionChunks('vereinigungEntries', entry.id);
+      migratedVereinigung += 1;
+    } catch (err) {
+      errors.push({
+        collection: 'vereinigungEntries',
+        id: entry.id,
+        title: entry.title,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  const previewAfter = await getFileMigrationPreviewStats();
+  return {
+    totalChecked: protocols.length + vereinigungEntries.length,
+    migratedProtocols,
+    migratedVereinigung,
+    skippedCount,
+    errorCount: errors.length,
+    errors,
+    previewAfter,
+  };
 }
 
 export async function dbSaveVereinigungSettings(settings: VereinigungSettings): Promise<void> {
@@ -492,5 +1490,148 @@ export async function dbSaveVereinigungSettings(settings: VereinigungSettings): 
     await setDoc(doc(db, 'vereinigungSettings', 'vereinigung_config'), clean, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'vereinigungSettings/vereinigung_config');
+  }
+}
+
+export async function dbSaveOzmForumPost(post: OzmForumPost): Promise<void> {
+  try {
+    const clean = sanitizeForFirestore(post);
+    await setDoc(doc(db, 'ozmForumPosts', post.id), clean);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `ozmForumPosts/${post.id}`);
+  }
+}
+
+export async function dbDeleteOzmForumPost(postId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'ozmForumPosts', postId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `ozmForumPosts/${postId}`);
+  }
+}
+
+export async function dbGetWurfmaterialCatalogData(catalogId: string): Promise<string | null> {
+  try {
+    return await loadChunkedField('wurfmaterialCatalogs', catalogId, 'fileData');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `wurfmaterialCatalogs/${catalogId}`);
+    return null;
+  }
+}
+
+export async function dbSaveWurfmaterialCatalog(catalog: WurfmaterialCatalog): Promise<void> {
+  try {
+    await saveChunkedCollectionDoc({
+      collectionName: 'wurfmaterialCatalogs',
+      docId: catalog.id,
+      record: catalog,
+      dataField: 'fileData',
+      chunkCountField: 'chunkCount',
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `wurfmaterialCatalogs/${catalog.id}`);
+    throw err;
+  }
+}
+
+export async function dbDeleteWurfmaterialCatalog(catalogId: string): Promise<void> {
+  try {
+    await deleteSubcollectionChunks('wurfmaterialCatalogs', catalogId);
+    await deleteDoc(doc(db, 'wurfmaterialCatalogs', catalogId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `wurfmaterialCatalogs/${catalogId}`);
+  }
+}
+
+export async function dbSaveTuevAppointment(appointment: TuevAppointment): Promise<void> {
+  try {
+    const clean = sanitizeForFirestore(appointment);
+    await setDoc(doc(db, 'tuevAppointments', appointment.id), clean);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `tuevAppointments/${appointment.id}`);
+  }
+}
+
+export async function dbDeleteTuevAppointment(appointmentId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'tuevAppointments', appointmentId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `tuevAppointments/${appointmentId}`);
+  }
+}
+
+export async function dbGetTuevSlotFile(fileId: string): Promise<TuevSlotFile | null> {
+  try {
+    const snap = await getDoc(doc(db, 'tuevSlotFiles', fileId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as TuevSlotFile;
+    if ((data.chunkCount || 0) > 0 && !data.fileData) {
+      const assembled = await loadChunkedField('tuevSlotFiles', fileId, 'fileData');
+      return {
+        ...data,
+        fileData: assembled || '',
+      };
+    }
+    return data;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `tuevSlotFiles/${fileId}`);
+    return null;
+  }
+}
+
+export async function dbSaveTuevSlotFile(file: TuevSlotFile): Promise<void> {
+  try {
+    await saveChunkedCollectionDoc({
+      collectionName: 'tuevSlotFiles',
+      docId: file.id,
+      record: file,
+      dataField: 'fileData',
+      chunkCountField: 'chunkCount',
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `tuevSlotFiles/${file.id}`);
+    throw err;
+  }
+}
+
+export async function dbDeleteTuevSlotFile(fileId: string): Promise<void> {
+  try {
+    await deleteSubcollectionChunks('tuevSlotFiles', fileId);
+    await deleteDoc(doc(db, 'tuevSlotFiles', fileId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `tuevSlotFiles/${fileId}`);
+  }
+}
+
+export async function dbGetOzmFileData(fileId: string): Promise<string | null> {
+  try {
+    return await loadChunkedField('ozmFiles', fileId, 'fileData');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `ozmFiles/${fileId}`);
+    return null;
+  }
+}
+
+export async function dbSaveOzmFile(file: OberzugmarschallFile): Promise<void> {
+  try {
+    await saveChunkedCollectionDoc({
+      collectionName: 'ozmFiles',
+      docId: file.id,
+      record: file,
+      dataField: 'fileData',
+      chunkCountField: 'chunkCount',
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `ozmFiles/${file.id}`);
+    throw err;
+  }
+}
+
+export async function dbDeleteOzmFile(fileId: string): Promise<void> {
+  try {
+    await deleteSubcollectionChunks('ozmFiles', fileId);
+    await deleteDoc(doc(db, 'ozmFiles', fileId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `ozmFiles/${fileId}`);
   }
 }

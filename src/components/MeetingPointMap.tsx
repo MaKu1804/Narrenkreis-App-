@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import L from 'leaflet';
+import type LType from 'leaflet';
 import { MapPin, Navigation, ExternalLink } from 'lucide-react';
 
 interface MeetingPointMapProps {
@@ -32,129 +32,142 @@ export const MeetingPointMap: React.FC<MeetingPointMapProps> = ({
   onSelectExcursion
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
-  const mapInstanceRef = useRef<L.Map | null>(null);
-  const markerRef = useRef<L.Marker | null>(null);
-  const markersGroupRef = useRef<L.LayerGroup | null>(null);
-
-  // Custom SVG marker pin
-  const createPinIcon = (color: string = '#0284c7', label?: string) => {
-    return L.divIcon({
-      className: 'custom-leaflet-marker',
-      html: `
-        <div style="position: relative; display: flex; flex-direction: column; align-items: center; cursor: pointer;">
-          <div style="
-            background: ${color};
-            color: white;
-            width: 34px;
-            height: 34px;
-            border-radius: 50% 50% 50% 0;
-            transform: rotate(-45deg);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            box-shadow: 0 4px 10px rgba(0,0,0,0.3);
-            border: 2px solid white;
-          ">
-            <div style="transform: rotate(45deg); display: flex; align-items: center; justify-content: center;">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/>
-                <circle cx="12" cy="10" r="3"/>
-              </svg>
-            </div>
-          </div>
-          ${label ? `<span style="margin-top: 4px; font-size: 11px; font-weight: 600; background: white; padding: 2px 6px; border-radius: 4px; box-shadow: 0 2px 5px rgba(0,0,0,0.15); white-space: nowrap; border: 1px solid #e2e8f0;">${label}</span>` : ''}
-        </div>
-      `,
-      iconSize: [34, 48],
-      iconAnchor: [17, 34],
-      popupAnchor: [0, -34]
-    });
-  };
+  const mapInstanceRef = useRef<LType.Map | null>(null);
+  const markerRef = useRef<LType.Marker | null>(null);
+  const markersGroupRef = useRef<LType.LayerGroup | null>(null);
 
   useEffect(() => {
-    if (!mapContainerRef.current) return;
+    let disposed = false;
 
-    // Initialize map
-    const map = L.map(mapContainerRef.current, {
-      center: [coordinates.lat, coordinates.lng],
-      zoom: 13,
-      scrollWheelZoom: false
-    });
+    const initMap = async () => {
+      if (!mapContainerRef.current) return;
+      const [leafletModule] = await Promise.all([
+        import('leaflet'),
+        import('leaflet/dist/leaflet.css'),
+      ]);
+      if (disposed || !mapContainerRef.current) return;
+      const L = leafletModule.default;
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-    }).addTo(map);
-
-    mapInstanceRef.current = map;
-
-    // Layer group for all markers
-    const group = L.layerGroup().addTo(map);
-    markersGroupRef.current = group;
-
-    if (allExcursions && allExcursions.length > 0) {
-      // Multiple markers
-      const bounds = L.latLngBounds([]);
-      allExcursions.forEach(exc => {
-        const m = L.marker([exc.coordinates.lat, exc.coordinates.lng], {
-          icon: createPinIcon('#0284c7', exc.title.slice(0, 18) + '...')
+      // Custom SVG marker pin
+      const createPinIcon = (color: string = '#0284c7', label?: string) => {
+        return L.divIcon({
+          className: 'custom-leaflet-marker',
+          html: `
+            <div style="position: relative; display: flex; flex-direction: column; align-items: center; cursor: pointer;">
+              <div style="
+                background: ${color};
+                color: white;
+                width: 34px;
+                height: 34px;
+                border-radius: 50% 50% 50% 0;
+                transform: rotate(-45deg);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+                border: 2px solid white;
+              ">
+                <div style="transform: rotate(45deg); display: flex; align-items: center; justify-content: center;">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/>
+                    <circle cx="12" cy="10" r="3"/>
+                  </svg>
+                </div>
+              </div>
+              ${label ? `<span style="margin-top: 4px; font-size: 11px; font-weight: 600; background: white; padding: 2px 6px; border-radius: 4px; box-shadow: 0 2px 5px rgba(0,0,0,0.15); white-space: nowrap; border: 1px solid #e2e8f0;">${label}</span>` : ''}
+            </div>
+          `,
+          iconSize: [34, 48],
+          iconAnchor: [17, 34],
+          popupAnchor: [0, -34]
         });
-        m.bindPopup(`
-          <div style="font-family: inherit; font-size: 13px;">
-            <strong style="color: #0f172a; font-size: 14px;">${exc.title}</strong><br/>
-            <span style="color: #64748b;">📅 ${exc.date} · 📍 ${exc.locationName}</span>
-          </div>
-        `);
-        m.on('click', () => {
-          if (onSelectExcursion) onSelectExcursion(exc.id);
-        });
-        m.addTo(group);
-        bounds.extend([exc.coordinates.lat, exc.coordinates.lng]);
+      };
+
+      const map = L.map(mapContainerRef.current, {
+        center: [coordinates.lat, coordinates.lng],
+        zoom: 13,
+        scrollWheelZoom: false
       });
 
-      if (bounds.isValid()) {
-        map.fitBounds(bounds, { padding: [40, 40], maxZoom: 14 });
-      }
-    } else {
-      // Single main marker
-      const marker = L.marker([coordinates.lat, coordinates.lng], {
-        icon: createPinIcon(isPicker ? '#e11d48' : '#0284c7'),
-        draggable: isPicker
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
       }).addTo(map);
 
-      markerRef.current = marker;
+      mapInstanceRef.current = map;
 
-      if (locationName) {
-        marker.bindPopup(`
-          <div style="font-family: inherit; font-size: 13px; line-height: 1.4;">
-            <strong style="color: #0f172a; font-size: 14px;">${locationName}</strong>
-            ${meetingPointDetails ? `<p style="margin: 4px 0 0; color: #475569;">${meetingPointDetails}</p>` : ''}
-            <div style="margin-top: 6px; font-size: 11px; color: #94a3b8; font-family: monospace;">
-              ${coordinates.lat.toFixed(4)}° N, ${coordinates.lng.toFixed(4)}° E
+      const group = L.layerGroup().addTo(map);
+      markersGroupRef.current = group;
+
+      if (allExcursions && allExcursions.length > 0) {
+        const bounds = L.latLngBounds([]);
+        allExcursions.forEach(exc => {
+          const m = L.marker([exc.coordinates.lat, exc.coordinates.lng], {
+            icon: createPinIcon('#0284c7', exc.title.slice(0, 18) + '...')
+          });
+          m.bindPopup(`
+            <div style="font-family: inherit; font-size: 13px;">
+              <strong style="color: #0f172a; font-size: 14px;">${exc.title}</strong><br/>
+              <span style="color: #64748b;">📅 ${exc.date} · 📍 ${exc.locationName}</span>
             </div>
-          </div>
-        `);
-      }
-
-      if (isPicker) {
-        marker.on('dragend', (e) => {
-          const latlng = e.target.getLatLng();
-          if (onCoordinatesChange) {
-            onCoordinatesChange({ lat: latlng.lat, lng: latlng.lng });
-          }
+          `);
+          m.on('click', () => {
+            if (onSelectExcursion) onSelectExcursion(exc.id);
+          });
+          m.addTo(group);
+          bounds.extend([exc.coordinates.lat, exc.coordinates.lng]);
         });
 
-        map.on('click', (e) => {
-          marker.setLatLng(e.latlng);
-          if (onCoordinatesChange) {
-            onCoordinatesChange({ lat: e.latlng.lat, lng: e.latlng.lng });
-          }
-        });
+        if (bounds.isValid()) {
+          map.fitBounds(bounds, { padding: [40, 40], maxZoom: 14 });
+        }
+      } else {
+        const marker = L.marker([coordinates.lat, coordinates.lng], {
+          icon: createPinIcon(isPicker ? '#e11d48' : '#0284c7'),
+          draggable: isPicker
+        }).addTo(map);
+
+        markerRef.current = marker;
+
+        if (locationName) {
+          marker.bindPopup(`
+            <div style="font-family: inherit; font-size: 13px; line-height: 1.4;">
+              <strong style="color: #0f172a; font-size: 14px;">${locationName}</strong>
+              ${meetingPointDetails ? `<p style="margin: 4px 0 0; color: #475569;">${meetingPointDetails}</p>` : ''}
+              <div style="margin-top: 6px; font-size: 11px; color: #94a3b8; font-family: monospace;">
+                ${coordinates.lat.toFixed(4)}° N, ${coordinates.lng.toFixed(4)}° E
+              </div>
+            </div>
+          `);
+        }
+
+        if (isPicker) {
+          marker.on('dragend', (e) => {
+            const latlng = e.target.getLatLng();
+            if (onCoordinatesChange) {
+              onCoordinatesChange({ lat: latlng.lat, lng: latlng.lng });
+            }
+          });
+
+          map.on('click', (e) => {
+            marker.setLatLng(e.latlng);
+            if (onCoordinatesChange) {
+              onCoordinatesChange({ lat: e.latlng.lat, lng: e.latlng.lng });
+            }
+          });
+        }
       }
-    }
+    };
+
+    void initMap();
 
     return () => {
-      map.remove();
-      mapInstanceRef.current = null;
+      disposed = true;
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+      }
+      markerRef.current = null;
+      markersGroupRef.current = null;
     };
   }, []);
 

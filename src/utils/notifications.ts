@@ -16,7 +16,8 @@ export interface NotificationItem {
 const READ_IDS_STORAGE_KEY = 'nk_viewed_notification_ids_v3';
 const ALL_READ_TIMESTAMP_KEY = 'nk_notifications_all_read_time_v3';
 
-function getReadIds(): Set<string> {
+function getReadIds(isAuthenticated: boolean): Set<string> {
+  if (!isAuthenticated) return new Set();
   try {
     const raw = localStorage.getItem(READ_IDS_STORAGE_KEY);
     if (raw) {
@@ -26,13 +27,15 @@ function getReadIds(): Set<string> {
   return new Set();
 }
 
-function saveReadIds(ids: Set<string>) {
+function saveReadIds(ids: Set<string>, isAuthenticated: boolean) {
+  if (!isAuthenticated) return;
   try {
     localStorage.setItem(READ_IDS_STORAGE_KEY, JSON.stringify(Array.from(ids)));
   } catch {}
 }
 
-function getAllReadTimestamp(): number {
+function getAllReadTimestamp(isAuthenticated: boolean): number {
+  if (!isAuthenticated) return 0;
   try {
     const raw = localStorage.getItem(ALL_READ_TIMESTAMP_KEY);
     if (raw) {
@@ -43,7 +46,8 @@ function getAllReadTimestamp(): number {
   return 0;
 }
 
-function saveAllReadTimestamp(ts: number) {
+function saveAllReadTimestamp(ts: number, isAuthenticated: boolean) {
+  if (!isAuthenticated) return;
   try {
     localStorage.setItem(ALL_READ_TIMESTAMP_KEY, String(ts));
   } catch {}
@@ -68,16 +72,25 @@ export function useAppNotifications({
   excursions = [],
   protocols = [],
   userInboxEmails = [],
-  activeTab
+  activeTab,
+  isAuthenticated = false,
 }: {
   forumPosts: ForumPost[];
   excursions: Excursion[];
   protocols: MeetingProtocol[];
   userInboxEmails: SentEmail[];
   activeTab: TabType;
+  isAuthenticated?: boolean;
 }) {
-  const [readIds, setReadIds] = useState<Set<string>>(() => getReadIds());
-  const [allReadTimestamp, setAllReadTimestamp] = useState<number>(() => getAllReadTimestamp());
+  const [readIds, setReadIds] = useState<Set<string>>(() => getReadIds(isAuthenticated));
+  const [allReadTimestamp, setAllReadTimestamp] = useState<number>(() =>
+    getAllReadTimestamp(isAuthenticated)
+  );
+
+  useEffect(() => {
+    setReadIds(getReadIds(isAuthenticated));
+    setAllReadTimestamp(getAllReadTimestamp(isAuthenticated));
+  }, [isAuthenticated]);
 
   // Generate complete list of notification items from all collections
   const rawItems = useMemo(() => {
@@ -179,22 +192,23 @@ export function useAppNotifications({
   const markAllAsRead = useCallback(() => {
     const now = Date.now();
     setAllReadTimestamp(now);
-    saveAllReadTimestamp(now);
+    saveAllReadTimestamp(now, isAuthenticated);
 
     setReadIds(prev => {
       const next = new Set(prev);
       rawItems.forEach(item => next.add(item.id));
-      saveReadIds(next);
+      saveReadIds(next, isAuthenticated);
       return next;
     });
 
     if (typeof navigator !== 'undefined' && 'clearAppBadge' in navigator) {
       (navigator as unknown as { clearAppBadge: () => Promise<void> }).clearAppBadge().catch(() => {});
     }
-  }, [rawItems]);
+  }, [rawItems, isAuthenticated]);
 
   // Mark all items of a specific tab as read
   const markTabAsRead = useCallback((tab: TabType) => {
+    if (!isAuthenticated) return;
     const targetItems = rawItems.filter(item => item.tab === tab);
     if (targetItems.length === 0) return;
 
@@ -208,12 +222,12 @@ export function useAppNotifications({
         }
       });
       if (changed) {
-        saveReadIds(next);
+        saveReadIds(next, isAuthenticated);
         return next;
       }
       return prev;
     });
-  }, [rawItems]);
+  }, [rawItems, isAuthenticated]);
 
   // Mark a single notification item as read
   const markItemAsRead = useCallback((itemId: string) => {
@@ -221,10 +235,10 @@ export function useAppNotifications({
       if (prev.has(itemId)) return prev;
       const next = new Set(prev);
       next.add(itemId);
-      saveReadIds(next);
+      saveReadIds(next, isAuthenticated);
       return next;
     });
-  }, []);
+  }, [isAuthenticated]);
 
   // When user actively visits a tab, automatically mark ALL items of that tab as read
   useEffect(() => {

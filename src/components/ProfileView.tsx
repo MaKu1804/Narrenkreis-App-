@@ -15,7 +15,9 @@ import {
   Camera,
   CheckCheck,
   Trash2,
-  Flag
+  Flag,
+  Lock,
+  KeyRound
 } from 'lucide-react';
 import { 
   UserProfile, 
@@ -26,6 +28,8 @@ import {
   isVereinigungNewsManager,
   getEmailsForUser 
 } from '../utils/clubLogic';
+import { MIN_NEW_PASSWORD_LENGTH, validateNewPassword } from '../utils/authLogic';
+import { changeCurrentUserPassword } from '../utils/authService';
 import { ClubLogo, MemberClubLogos } from './ClubLogo';
 import { ClubSelector } from './ClubSelector';
 import { MessengerView } from './MessengerView';
@@ -94,6 +98,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [downloadingVCard, setDownloadingVCard] = useState(false);
   const [vcardDownloaded, setVcardDownloaded] = useState(false);
   const [pendingUserToConfirm, setPendingUserToConfirm] = useState<UserProfile | null>(null);
+
+  // Password change state (Firebase Authentication)
+  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState('');
+  const [passwordChangeError, setPasswordChangeError] = useState<string | null>(null);
+  const [passwordChangeSuccess, setPasswordChangeSuccess] = useState<string | null>(null);
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
 
   // Track the ID of the user whose profile is currently loaded in the form
   const lastLoadedUserIdRef = useRef<string>(currentUser.id);
@@ -175,6 +187,43 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     onUpdateUser(updatedUser);
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3000);
+  };
+
+  const handleChangePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordChangeError(null);
+    setPasswordChangeSuccess(null);
+
+    if (!currentPasswordInput || !currentPasswordInput.trim()) {
+      setPasswordChangeError('Bitte gib dein aktuelles Passwort ein.');
+      return;
+    }
+
+    const pwCheck = validateNewPassword(newPasswordInput, confirmNewPasswordInput);
+    if (!pwCheck.valid) {
+      setPasswordChangeError(pwCheck.error || 'Ungültiges neues Passwort.');
+      return;
+    }
+
+    setIsChangingPassword(true);
+    try {
+      await changeCurrentUserPassword({
+        currentPassword: currentPasswordInput,
+        newPassword: newPasswordInput,
+        confirmPassword: confirmNewPasswordInput,
+      });
+      setCurrentPasswordInput('');
+      setNewPasswordInput('');
+      setConfirmNewPasswordInput('');
+      setPasswordChangeSuccess('Dein Passwort wurde erfolgreich in Firebase Authentication aktualisiert.');
+      setTimeout(() => setPasswordChangeSuccess(null), 5000);
+    } catch (err) {
+      setPasswordChangeError(
+        err instanceof Error ? err.message : 'Passwort konnte nicht geändert werden.'
+      );
+    } finally {
+      setIsChangingPassword(false);
+    }
   };
 
   return (
@@ -632,6 +681,104 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 >
                   <Check className="w-4 h-4" />
                   <span>Profil speichern</span>
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* Password Change Card (Firebase Authentication) */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-xs space-y-5">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 leading-snug flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-red-700" />
+                <span>Passwort ändern</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Ändere hier dein persönliches Anmelde-Passwort. Neue Passwörter müssen mindestens {MIN_NEW_PASSWORD_LENGTH} Zeichen lang sein.
+              </p>
+            </div>
+
+            {passwordChangeError && (
+              <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{passwordChangeError}</span>
+              </div>
+            )}
+
+            {passwordChangeSuccess && (
+              <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2 font-semibold">
+                <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{passwordChangeSuccess}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleChangePasswordSubmit} noValidate className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Aktuelles Passwort *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="password"
+                      required
+                      value={currentPasswordInput}
+                      onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                      placeholder="Aktuelles Passwort"
+                      style={{ fontSize: '16px' }}
+                      className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Neues Passwort *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="password"
+                      required
+                      minLength={MIN_NEW_PASSWORD_LENGTH}
+                      value={newPasswordInput}
+                      onChange={(e) => setNewPasswordInput(e.target.value)}
+                      placeholder={`Mind. ${MIN_NEW_PASSWORD_LENGTH} Zeichen`}
+                      style={{ fontSize: '16px' }}
+                      className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Neues Passwort wiederholen *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="password"
+                      required
+                      minLength={MIN_NEW_PASSWORD_LENGTH}
+                      value={confirmNewPasswordInput}
+                      onChange={(e) => setConfirmNewPasswordInput(e.target.value)}
+                      placeholder="Passwort bestätigen"
+                      style={{ fontSize: '16px' }}
+                      className="w-full text-base sm:text-sm pl-9 pr-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={isChangingPassword}
+                  className="px-5 py-2.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  <span>{isChangingPassword ? 'Aktualisiere...' : 'Passwort ändern'}</span>
                 </button>
               </div>
             </form>
