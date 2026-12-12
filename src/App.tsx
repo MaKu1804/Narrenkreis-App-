@@ -85,7 +85,8 @@ import {
   toggleOzmPollVote,
   collectTuevAppointmentFileIds,
 } from './utils/oberzugmarschallLogic';
-import { AuthModal, VerificationContext } from './components/AuthModal';
+import { AuthModal } from './components/AuthModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { LegalModal } from './components/LegalModal';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -183,8 +184,6 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [authUserProfile, setAuthUserProfile] = useState<UserProfile | null>(null);
   const authUserProfileRef = useRef<UserProfile | null>(null);
-  const [pendingVerificationContext, setPendingVerificationContext] =
-    useState<VerificationContext | null>(null);
   const [resetOobCode, setResetOobCode] = useState<string | null>(() => {
     try {
       return parsePasswordResetParams(window.location.search)?.oobCode || null;
@@ -427,7 +426,6 @@ export default function App() {
   const handleLogout = async () => {
     authUserProfileRef.current = null;
     setAuthUserProfile(null);
-    setPendingVerificationContext(null);
     setAuthNotice(null);
     setUsers([]);
     setClubs(INITIAL_CLUBS);
@@ -773,7 +771,6 @@ export default function App() {
       if (!firebaseUser) {
         authUserProfileRef.current = null;
         setAuthUserProfile(null);
-        setPendingVerificationContext(null);
         setUsers([]);
         setClubs(INITIAL_CLUBS);
         setForumPosts([]);
@@ -808,15 +805,6 @@ export default function App() {
           const cleanProfile = sanitizeUserProfileForClient(resolved.profile);
           authUserProfileRef.current = cleanProfile;
           setAuthUserProfile(cleanProfile);
-          setPendingVerificationContext(null);
-        } else if (resolved.status === 'needs-email-verification') {
-          authUserProfileRef.current = null;
-          setAuthUserProfile(null);
-          setPendingVerificationContext({
-            profileId: resolved.profileId,
-            email: resolved.email,
-            name: resolved.name,
-          });
         } else {
           // Guard against race while handleLogin/handleRegister finishes linking authUid
           const inMemory = authUserProfileRef.current;
@@ -1069,7 +1057,6 @@ export default function App() {
     });
     authUserProfileRef.current = cleanProfile;
     setAuthUserProfile(cleanProfile);
-    setPendingVerificationContext(null);
     setUsers(prev => {
       const exists = prev.some(u => u.id === cleanProfile.id);
       return exists
@@ -1098,7 +1085,6 @@ export default function App() {
     });
     authUserProfileRef.current = cleanUser;
     setAuthUserProfile(cleanUser);
-    setPendingVerificationContext(null);
     setAuthNotice(meta?.duplicateLoginName ? DUPLICATE_LOGIN_NAME_MESSAGE : null);
   };
 
@@ -1737,8 +1723,6 @@ export default function App() {
             onOpenLegal={handleOpenLegal}
             initialResetOobCode={resetOobCode}
             onClearResetParams={handleClearResetParams}
-            pendingVerificationContext={pendingVerificationContext}
-            onClearVerificationContext={() => setPendingVerificationContext(null)}
           />
         </main>
 
@@ -1831,6 +1815,12 @@ export default function App() {
         {!isPwaBannerDismissed && (
           <PWAInstallBanner onDismiss={handleDismissPwaBanner} />
         )}
+
+        <ErrorBoundary
+          variant="section"
+          resetKey={activeTab}
+          onGoHome={() => setActiveTab('forum')}
+        >
 
         {/* Duplicate Login Name Notice Banner */}
         {authNotice && (
@@ -2043,6 +2033,7 @@ export default function App() {
               activeSubTab={profileSubTab}
               onSubTabChange={setProfileSubTab}
               initialRecipientUserId={messengerTargetUserId}
+              onAccountDeleted={() => void handleLogout()}
             />
           </Suspense>
         )}
@@ -2076,6 +2067,7 @@ export default function App() {
             />
           </Suspense>
         )}
+        </ErrorBoundary>
       </main>
 
       {/* Footer */}
@@ -2147,8 +2139,6 @@ export default function App() {
         onOpenLegal={handleOpenLegal}
         initialResetOobCode={resetOobCode}
         onClearResetParams={handleClearResetParams}
-        pendingVerificationContext={pendingVerificationContext}
-        onClearVerificationContext={() => setPendingVerificationContext(null)}
       />
 
       {/* Legal Modal (Impressum & Datenschutzerklärung gemäß § 5 TMG / DSGVO) */}

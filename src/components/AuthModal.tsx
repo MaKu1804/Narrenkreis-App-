@@ -10,8 +10,6 @@ import {
   UserPlus,
   KeyRound,
   ArrowLeft,
-  RefreshCw,
-  ShieldCheck,
 } from 'lucide-react';
 import { UserProfile, Club, validateProfile } from '../utils/clubLogic';
 import {
@@ -26,18 +24,8 @@ import {
   requestPasswordReset,
   verifyResetCodeEmail,
   confirmPasswordResetWithSuffix,
-  claimPasswordlessProfile,
-  checkVerificationAndLinkProfile,
-  resendVerificationEmailForCurrentUser,
-  signOutFirebaseUser,
 } from '../utils/authService';
 import { ClubSelector } from './ClubSelector';
-
-export interface VerificationContext {
-  profileId: string;
-  email: string;
-  name: string;
-}
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -49,17 +37,9 @@ interface AuthModalProps {
   isLandingPage?: boolean;
   initialResetOobCode?: string | null;
   onClearResetParams?: () => void;
-  pendingVerificationContext?: VerificationContext | null;
-  onClearVerificationContext?: () => void;
 }
 
-type AuthModalMode =
-  | 'login'
-  | 'register'
-  | 'forgot'
-  | 'reset-confirm'
-  | 'claim-passwordless'
-  | 'verify-email';
+type AuthModalMode = 'login' | 'register' | 'forgot' | 'reset-confirm';
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
@@ -71,15 +51,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   isLandingPage = false,
   initialResetOobCode = null,
   onClearResetParams,
-  pendingVerificationContext = null,
-  onClearVerificationContext,
 }) => {
   const [mode, setMode] = useState<AuthModalMode>(
-    initialResetOobCode
-      ? 'reset-confirm'
-      : pendingVerificationContext
-        ? 'verify-email'
-        : 'login'
+    initialResetOobCode ? 'reset-confirm' : 'login'
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -115,16 +89,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetSuccess, setResetSuccess] = useState<string | null>(null);
-
-  // Passwordless Legacy Profile Claim & Email Verification
-  const [claimContext, setClaimContext] = useState<VerificationContext | null>(
-    pendingVerificationContext
-  );
-  const [claimPassword, setClaimPassword] = useState('');
-  const [claimConfirmPassword, setClaimConfirmPassword] = useState('');
-  const [claimError, setClaimError] = useState<string | null>(null);
-  const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
-  const [verifyError, setVerifyError] = useState<string | null>(null);
 
   useEffect(() => {
     if ((!clubId || !clubs.some((c) => c.id === clubId)) && clubs.length > 0) {
@@ -166,13 +130,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     };
   }, [initialResetOobCode]);
 
-  // Detect pending email verification from onAuthStateChanged
-  useEffect(() => {
-    if (!pendingVerificationContext) return;
-    setClaimContext(pendingVerificationContext);
-    setMode('verify-email');
-  }, [pendingVerificationContext]);
-
   if (!isOpen) return null;
 
   const resetAllErrors = () => {
@@ -181,9 +138,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setForgotError(null);
     setForgotSuccess(null);
     setResetError(null);
-    setClaimError(null);
-    setVerifyError(null);
-    setVerifyMessage(null);
   };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -198,39 +152,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     setIsSubmitting(true);
     try {
-      const result = await signInWithNameOrEmail(loginIdentifier, loginPassword);
-      if (result.status === 'signed-in') {
-        setLoginPassword('');
-        onLogin(result.profile);
-        onClose();
-        return;
-      }
-
-      if (result.status === 'needs-password-setup') {
-        setClaimContext({
-          profileId: result.profileId,
-          email: result.email,
-          name: result.name,
-        });
-        setClaimPassword('');
-        setClaimConfirmPassword('');
-        setClaimError(null);
-        setMode('claim-passwordless');
-        return;
-      }
-
-      if (result.status === 'needs-email-verification') {
-        setClaimContext({
-          profileId: result.profileId,
-          email: result.email,
-          name: result.name,
-        });
-        setVerifyError(null);
-        setVerifyMessage(
-          `Für ${result.email} wurde bereits ein Konto erstellt. Bitte bestätige zuerst den Link in deiner E-Mail.`
-        );
-        setMode('verify-email');
-      }
+      const profile = await signInWithNameOrEmail(loginIdentifier, loginPassword);
+      setLoginPassword('');
+      onLogin(profile);
+      onClose();
     } catch (err) {
       setLoginError(
         err instanceof Error ? err.message : 'Anmeldung fehlgeschlagen.'
@@ -374,95 +299,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const handleClaimPasswordlessSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!claimContext) return;
-    setClaimError(null);
-
-    const pwVal = validateNewPassword(claimPassword, claimConfirmPassword);
-    if (!pwVal.valid) {
-      setClaimError(pwVal.error || 'Bitte ein gültiges Passwort wählen.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      await claimPasswordlessProfile({
-        profileId: claimContext.profileId,
-        email: claimContext.email,
-        newPassword: claimPassword,
-        confirmPassword: claimConfirmPassword,
-      });
-      setClaimPassword('');
-      setClaimConfirmPassword('');
-      setVerifyError(null);
-      setVerifyMessage(
-        `Bestätigungs-E-Mail an ${claimContext.email} gesendet. Bitte klicke auf den Link in deinem Postfach und bestätige anschließend hier.`
-      );
-      setMode('verify-email');
-    } catch (err) {
-      setClaimError(
-        err instanceof Error
-          ? err.message
-          : 'Das Passwort konnte nicht festgelegt werden.'
-      );
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleCheckEmailVerified = async () => {
-    if (!claimContext) return;
-    setVerifyError(null);
-    setVerifyMessage(null);
-    setIsSubmitting(true);
-    try {
-      const check = await checkVerificationAndLinkProfile(claimContext.profileId);
-      if (!check.verified || !check.profile) {
-        setVerifyError(
-          'Deine E-Mail-Adresse wurde noch nicht als bestätigt erkannt. Bitte öffne zuerst den Bestätigungs-Link in deinem Postfach.'
-        );
-        return;
-      }
-      onClearVerificationContext?.();
-      onLogin(check.profile);
-      onClose();
-    } catch (err) {
-      setVerifyError(
-        err instanceof Error
-          ? err.message
-          : 'Überprüfung fehlgeschlagen.'
-      );
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleResendVerification = async () => {
-    setVerifyError(null);
-    setIsSubmitting(true);
-    try {
-      await resendVerificationEmailForCurrentUser();
-      setVerifyMessage('Bestätigungs-E-Mail wurde erneut versendet.');
-    } catch (err) {
-      setVerifyError(
-        err instanceof Error
-          ? err.message
-          : 'E-Mail konnte nicht erneut gesendet werden.'
-      );
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleCancelVerificationToLogin = async () => {
-    await signOutFirebaseUser().catch(() => {});
-    onClearVerificationContext?.();
-    setClaimContext(null);
-    resetAllErrors();
-    setMode('login');
   };
 
   const contentCard = (
@@ -629,146 +465,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </button>
               </form>
             )}
-          </div>
-        ) : mode === 'claim-passwordless' && claimContext ? (
-          /* Transition 2b: Legacy profile without stored password */
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <button
-                type="button"
-                onClick={handleCancelVerificationToLogin}
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-red-700 hover:text-red-900 cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Zurück zum Login</span>
-              </button>
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                Konto aktivieren
-              </span>
-            </div>
-
-            <div>
-              <h3 className="text-lg font-bold text-slate-900 dark:text-white leading-snug flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-red-700 shrink-0" />
-                <span>Passwort festlegen & E-Mail bestätigen</span>
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Für das Profil <strong>{claimContext.name}</strong> ({claimContext.email}) war noch kein Passwort hinterlegt. Vergib ein neues Passwort und bestätige deine E-Mail-Adresse über den zugesandten Link.
-              </p>
-            </div>
-
-            {claimError && (
-              <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300 rounded-xl text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                <span>{claimError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleClaimPasswordlessSubmit} noValidate className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                  Neues Passwort (mind. {MIN_NEW_PASSWORD_LENGTH} Zeichen) *
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={MIN_NEW_PASSWORD_LENGTH}
-                  placeholder={`Mindestens ${MIN_NEW_PASSWORD_LENGTH} Zeichen`}
-                  value={claimPassword}
-                  onChange={(e) => setClaimPassword(e.target.value)}
-                  style={{ fontSize: '16px' }}
-                  className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                  Neues Passwort wiederholen *
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={MIN_NEW_PASSWORD_LENGTH}
-                  placeholder="Passwort bestätigen"
-                  value={claimConfirmPassword}
-                  onChange={(e) => setClaimConfirmPassword(e.target.value)}
-                  style={{ fontSize: '16px' }}
-                  className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-600"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full py-2.5 px-4 text-xs font-bold text-white bg-red-700 hover:bg-red-800 disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                <span>{isSubmitting ? 'Sende Bestätigung...' : 'Passwort festlegen & Bestätigungsmail senden'}</span>
-              </button>
-            </form>
-          </div>
-        ) : mode === 'verify-email' && claimContext ? (
-          /* Transition 2b Step 2: Email Verification Wait Screen */
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <button
-                type="button"
-                onClick={handleCancelVerificationToLogin}
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-red-700 hover:text-red-900 cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Abbrechen & abmelden</span>
-              </button>
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                E-Mail bestätigen
-              </span>
-            </div>
-
-            <div className="p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl space-y-2">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Mail className="w-5 h-5 text-amber-700 shrink-0" />
-                <span>Bestätigungs-E-Mail prüfen</span>
-              </h3>
-              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                Wir haben eine Bestätigungsmail an <strong>{claimContext.email}</strong> gesendet. Erst nach bestätigter E-Mail-Adresse wird dein Konto mit dem Profil von <strong>{claimContext.name}</strong> verknüpft.
-              </p>
-            </div>
-
-            {verifyError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                <span>{verifyError}</span>
-              </div>
-            )}
-
-            {verifyMessage && (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2">
-                <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>{verifyMessage}</span>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={handleCheckEmailVerified}
-                className="w-full py-2.5 px-4 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Check className="w-4 h-4" />
-                <span>{isSubmitting ? 'Prüfe Bestätigung...' : 'Ich habe meine E-Mail bestätigt'}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={handleResendVerification}
-                className="w-full py-2 px-4 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Bestätigungsmail erneut senden</span>
-              </button>
-            </div>
           </div>
         ) : mode === 'forgot' ? (
           /* Forgot Password Mode (Firebase sendPasswordResetEmail) */

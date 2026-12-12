@@ -68,7 +68,7 @@ test('users collection bans password field, validates token email on create, and
   assert.match(block, /isBoolFlagUnchanged\('isPraesident'\)/);
   assert.match(block, /isBoolFlagUnchanged\('isZugmarschall'\)/);
   assert.match(block, /incoming\(\)\.authUid == existing\(\)\.authUid/);
-  assert.match(block, /allow delete: if isPraesidium\(\)/);
+  assert.match(block, /allow delete: if isValidId\(userId\)\s*&& \(\s*isPraesidium\(\)\s*\|\|\s*\(\s*isSignedIn\(\)\s*&& 'authUid' in existing\(\)\s*&& existing\(\)\.authUid == request\.auth\.uid\s*\)\s*\);/);
 });
 
 test('members/{authUid} creation verifies linked users profile has matching authUid', () => {
@@ -149,4 +149,20 @@ test('system and test collections are restricted to Praesidium only', () => {
   assert.match(testBlock, /allow read: if isPraesidium\(\)/);
   assert.match(testBlock, /allow create, update: if isPraesidium\(\)/);
   assert.match(testBlock, /allow delete: if isPraesidium\(\)/);
+});
+
+test('members may delete only their own profile and members mapping (account deletion)', () => {
+  const usersBlock = extractMatchBlock(rulesText, 'match /users/{userId}');
+  const usersDelete = usersBlock.slice(usersBlock.indexOf('allow delete'));
+  assert.match(usersDelete, /existing\(\)\.authUid == request\.auth\.uid/);
+  assert.doesNotMatch(usersDelete, /isMember\(\)\s*\)/);
+
+  const membersBlock = extractMatchBlock(rulesText, 'match /members/{authUid}');
+  assert.match(
+    membersBlock,
+    /allow delete: if isValidId\(authUid\)\s*&& \(isPraesidium\(\) \|\| \(isSignedIn\(\) && request\.auth\.uid == authUid\)\);/
+  );
+
+  const loginNamesBlock = extractMatchBlock(rulesText, 'match /loginNames/{nameKey}');
+  assert.match(loginNamesBlock, /allow delete: if isLoginNameKey\(nameKey\)\s*&& \(isPraesidium\(\) \|\| authTokenEmailMatches\(existing\(\)\.email\)\);/);
 });

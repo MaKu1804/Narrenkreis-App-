@@ -557,7 +557,9 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/users/$(incoming().profileId)).data.authUid == request.auth.uid
           )
         );
-      allow delete: if isValidId(authUid) && isPraesidium();
+      // Präsidium, or the member deleting their own mapping when deleting their account
+      allow delete: if isValidId(authUid)
+        && (isPraesidium() || (isSignedIn() && request.auth.uid == authUid));
     }
 
     // Member clubs directory (publicly readable for registration; Präsidium-only mutations)
@@ -611,7 +613,16 @@ service cloud.firestore {
             && isBoolFlagUnchanged('isZugmarschall')
           )
         );
-      allow delete: if isPraesidium() && isValidId(userId);
+      // Präsidium, or the member deleting their own profile (account deletion)
+      allow delete: if isValidId(userId)
+        && (
+          isPraesidium()
+          || (
+            isSignedIn()
+            && 'authUid' in existing()
+            && existing().authUid == request.auth.uid
+          )
+        );
     }
 
     // Official protocols + chunks (author or Präsidium for edit/delete)

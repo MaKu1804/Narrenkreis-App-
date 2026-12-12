@@ -7,11 +7,11 @@ import {
   sendPasswordResetEmail,
   confirmPasswordReset,
   verifyPasswordResetCode,
-  sendEmailVerification,
   reauthenticateWithCredential,
   EmailAuthProvider,
+  deleteUser,
 } from 'firebase/auth';
-import { auth, getMigrationAuth } from './firebase';
+import { auth, getSecondaryAdminAuth } from './firebase';
 import { UserProfile } from './clubLogic';
 import {
   applyPasswordSuffix,
@@ -20,16 +20,15 @@ import {
   validateLoginPassword,
   validateNewPassword,
   sanitizeUserProfileForClient,
-  analyzeMigrationCandidates,
-  MigrationPreviewSummary,
   extractFirebaseErrorCode,
   isCredentialMismatchErrorCode,
   authenticateWithSuffixFallback,
+  reauthenticateWithSuffixFallback,
+  isAccountDeleteConfirmation,
+  ACCOUNT_DELETE_CONFIRM_WORD,
   mapFirebaseAuthError,
 } from './authLogic';
 import {
-  dbGetAllRawUsersForAuth,
-  dbGetAuthMappingSnapshot,
   dbEnsureMemberAndLoginMappings,
   dbFindRawUserByEmail,
   dbFindRawUserByAuthUid,
@@ -41,46 +40,25 @@ import {
   dbDeleteLoginName,
   dbLinkUserAuthAndCleanupLegacy,
   dbSaveUser,
+  dbDeleteOwnMemberData,
   isPermissionDeniedError,
 } from './firebaseService';
 
 export type ResolvedAuthProfileResult =
   | { status: 'authenticated'; profile: UserProfile }
-  | { status: 'needs-email-verification'; email: string; profileId: string; name: string }
   | { status: 'missing' };
 
-export type SignInResult =
-  | { status: 'signed-in'; profile: UserProfile }
-  | { status: 'needs-password-setup'; profileId: string; email: string; name: string }
-  | { status: 'needs-email-verification'; profileId: string; email: string; name: string };
-
-export interface BatchMigrationItemResult {
-  id: string;
-  name: string;
-  email: string;
-  status: 'migrated' | 'backfilled' | 'skipped' | 'error';
-  reason?: string;
-}
-
-export interface BatchMigrationResult {
-  migratedCount: number;
-  backfilledCount: number;
-  skippedCount: number;
-  errorCount: number;
-  items: BatchMigrationItemResult[];
-  summaryAfter: MigrationPreviewSummary;
-}
+export const MISSING_PROFILE_MESSAGE =
+  'Zu diesem Anmeldekonto gibt es kein Mitgliedsprofil mehr. Du kannst dich unter „Registrieren“ mit derselben E-Mail-Adresse und deinem bisherigen Passwort neu anlegen.';
 
 /**
  * Resolves a signed-in Firebase Auth user to their Narrenkreis UserProfile.
  * Uses members/{authUid} first, then falls back to users where authUid == uid,
- * ensures missing members / loginNames entries are automatically created,
- * and handles passwordless profiles after email verification.
+ * and re-creates missing members / loginNames entries on the way.
  */
 export async function resolveProfileForFirebaseUser(
   firebaseUser: FirebaseUser
 ): Promise<ResolvedAuthProfileResult> {
-  // 1. Primary lookup via members/{authUid}
   const mappedProfileId = await dbGetMemberMapping(firebaseUser.uid);
   if (mappedProfileId) {
     const profile = await dbGetUserById(mappedProfileId);
@@ -94,7 +72,6 @@ export async function resolveProfileForFirebaseUser(
     }
   }
 
-  // 2. Fallback lookup via users where authUid == firebaseUser.uid
   const byAuthUid = await dbFindRawUserByAuthUid(firebaseUser.uid);
   if (byAuthUid) {
     await dbEnsureMemberAndLoginMappings({
@@ -103,36 +80,6 @@ export async function resolveProfileForFirebaseUser(
       fallbackEmail: firebaseUser.email,
     });
     return { status: 'authenticated', profile: byAuthUid };
-  }
-
-  // 3. Fallback for unlinked passwordless profile claiming
-  const fbEmail = normalizeEmail(firebaseUser.email || '');
-  if (fbEmail) {
-    const rawCandidate = await dbFindRawUserByEmail(fbEmail);
-    if (rawCandidate && !rawCandidate.authUid) {
-      const hasLegacyPw =
-        typeof rawCandidate.password === 'string' && rawCandidate.password.trim().length > 0;
-      if (!hasLegacyPw) {
-        if (firebaseUser.emailVerified) {
-          const linked = await dbLinkUserAuthAndCleanupLegacy({
-            profileId: rawCandidate.id,
-            authUid: firebaseUser.uid,
-            email: fbEmail,
-            name: rawCandidate.name,
-          });
-          if (linked) {
-            return { status: 'authenticated', profile: linked };
-          }
-        } else {
-          return {
-            status: 'needs-email-verification',
-            email: fbEmail,
-            profileId: rawCandidate.id,
-            name: rawCandidate.name || fbEmail,
-          };
-        }
-      }
-    }
   }
 
   return { status: 'missing' };
@@ -157,7 +104,7 @@ export async function resolveLoginEmail(identifier: string): Promise<string> {
   const lookup = await dbGetLoginNameEmail(trimmed);
   if (lookup.permissionDenied) {
     throw new Error(
-      'Die Anmeldung über den Namen benötigt die erweiterten Firestore-Regeln (Schritt 2). Bitte melde dich aktuell mit deiner E-Mail-Adresse an.'
+      'Die Anmeldung mit dem Namen ist gerade nicht möglich. Bitte melde dich mit deiner E-Mail-Adresse an.'
     );
   }
   if (!lookup.email) {
@@ -168,211 +115,84 @@ export async function resolveLoginEmail(identifier: string): Promise<string> {
   return lookup.email;
 }
 
-async function completeSignInForFirebaseUser(
-  firebaseUser: FirebaseUser,
-  email: string
-): Promise<SignInResult> {
-  const resolved = await resolveProfileForFirebaseUser(firebaseUser);
-
-  if (resolved.status === 'authenticated') {
-    return { status: 'signed-in', profile: resolved.profile };
-  }
-  if (resolved.status === 'needs-email-verification') {
-    return {
-      status: 'needs-email-verification',
-      profileId: resolved.profileId,
-      email: resolved.email,
-      name: resolved.name,
-    };
-  }
-
-  // Account exists in Firebase Auth and password matched; link matching profile by email if needed
-  const matchingRaw = await dbFindRawUserByEmail(email);
-  if (matchingRaw && !matchingRaw.authUid) {
-    const linked = await dbLinkUserAuthAndCleanupLegacy({
-      profileId: matchingRaw.id,
-      authUid: firebaseUser.uid,
-      email,
-      name: matchingRaw.name,
-    });
-    if (linked) {
-      return { status: 'signed-in', profile: linked };
-    }
-  }
-
-  throw new Error(
-    'Für diesen Login wurde kein zugehöriges Mitgliederprofil gefunden. Bitte wende dich an das Präsidium.'
-  );
+async function signInWithSuffix(email: string, rawPassword: string): Promise<FirebaseUser> {
+  const { user } = await authenticateWithSuffixFallback({
+    email,
+    rawPassword,
+    signInWithPasswordFn: async (targetEmail, passwordAttempt) => {
+      const cred = await signInWithEmailAndPassword(auth, targetEmail, passwordAttempt);
+      return cred.user;
+    },
+    updatePasswordFn: async (firebaseUser, unifiedPassword) => {
+      await updatePassword(firebaseUser, unifiedPassword);
+    },
+  });
+  return user;
 }
 
 /**
- * Authenticates via Firebase Auth (trying password + suffix first, then once without suffix
- * plus immediate updatePassword upgrade if successful) or executes transition rule 2 for legacy profiles.
+ * Authenticates via Firebase Auth (password + suffix first, then once without suffix
+ * plus immediate updatePassword upgrade) and resolves the member profile.
  */
 export async function signInWithNameOrEmail(
   identifier: string,
   rawPassword: string
-): Promise<SignInResult> {
+): Promise<UserProfile> {
   const pwCheck = validateLoginPassword(rawPassword);
   if (!pwCheck.valid) {
     throw new Error(pwCheck.error);
   }
 
   const email = await resolveLoginEmail(identifier);
-  const suffixedPassword = applyPasswordSuffix(rawPassword);
 
+  let firebaseUser: FirebaseUser;
   try {
-    const { user } = await authenticateWithSuffixFallback({
-      email,
-      rawPassword,
-      signInWithPasswordFn: async (targetEmail, passwordAttempt) => {
-        const cred = await signInWithEmailAndPassword(auth, targetEmail, passwordAttempt);
-        return cred.user;
-      },
-      updatePasswordFn: async (firebaseUser, unifiedPassword) => {
-        await updatePassword(firebaseUser, unifiedPassword);
-      },
-    });
-    return await completeSignInForFirebaseUser(user, email);
+    firebaseUser = await signInWithSuffix(email, rawPassword);
   } catch (signInErr) {
-    const code = extractFirebaseErrorCode(signInErr);
-    if (!isCredentialMismatchErrorCode(code)) {
-      throw new Error(mapFirebaseAuthError(signInErr));
-    }
-
-    let legacy = null;
-    try {
-      legacy = await dbFindRawUserByEmail(email);
-    } catch (lookupErr) {
-      if (isPermissionDeniedError(lookupErr)) {
-        throw new Error('E-Mail-Adresse oder Passwort ist falsch. Bitte überprüfe deine Eingaben.');
-      }
-      throw lookupErr;
-    }
-
-    if (!legacy) {
-      throw new Error(mapFirebaseAuthError(signInErr));
-    }
-
-    if (legacy.authUid) {
-      // Already linked to Firebase Auth -> submitted password was wrong
-      throw new Error('E-Mail-Adresse oder Passwort ist falsch. Bitte überprüfe deine Eingaben.');
-    }
-
-    const storedLegacyPw = typeof legacy.password === 'string' ? legacy.password : '';
-    if (storedLegacyPw.trim().length > 0) {
-      // Rule 2a: Legacy password present -> verify exact non-empty match before creating Auth user
-      if (storedLegacyPw !== rawPassword) {
-        throw new Error('E-Mail-Adresse oder Passwort ist falsch. Bitte überprüfe deine Eingaben.');
-      }
-
-      try {
-        const cred = await createUserWithEmailAndPassword(auth, email, suffixedPassword);
-        const linkedProfile = await dbLinkUserAuthAndCleanupLegacy({
-          profileId: legacy.id,
-          authUid: cred.user.uid,
-          email,
-          name: legacy.name,
-        });
-        const fallbackProfile =
-          linkedProfile || (await dbGetUserById(legacy.id));
-        if (!fallbackProfile) {
-          throw new Error('Mitgliederprofil konnte nach der Übernahme nicht geladen werden.');
-        }
-        return { status: 'signed-in', profile: fallbackProfile };
-      } catch (createErr) {
-        const createCode = extractFirebaseErrorCode(createErr);
-        if (createCode === 'auth/email-already-in-use') {
-          throw new Error('E-Mail-Adresse oder Passwort ist falsch. Bitte überprüfe deine Eingaben.');
-        }
-        throw new Error(mapFirebaseAuthError(createErr));
-      }
-    } else {
-      // Rule 2b: Profile without password -> require new password & email verification
-      return {
-        status: 'needs-password-setup',
-        profileId: legacy.id,
-        email,
-        name: legacy.name || email,
-      };
-    }
+    throw new Error(mapFirebaseAuthError(signInErr));
   }
+
+  const resolved = await resolveProfileForFirebaseUser(firebaseUser);
+  if (resolved.status === 'authenticated') {
+    return resolved.profile;
+  }
+
+  await signOut(auth).catch(() => {});
+  throw new Error(MISSING_PROFILE_MESSAGE);
 }
 
 /**
- * Transition rule 2b: Profile without stored password chooses a new >= 6-char password,
- * creates Firebase Auth user, sends verification mail, and awaits confirmation before linking.
+ * Registration hit "email already in use": the Firebase account may be left over from a
+ * deleted profile. Sign in with the entered password; only if no profile exists for that
+ * account, the caller may create a fresh profile for it.
  */
-export async function claimPasswordlessProfile(params: {
-  profileId: string;
-  email: string;
-  newPassword: string;
-  confirmPassword: string;
-}): Promise<{ email: string; profileId: string }> {
-  const pwValidation = validateNewPassword(params.newPassword, params.confirmPassword);
-  if (!pwValidation.valid) {
-    throw new Error(pwValidation.error);
-  }
-  const email = normalizeEmail(params.email);
-  const suffixed = applyPasswordSuffix(params.newPassword);
-
+async function reclaimOrphanedAuthAccount(email: string, rawPassword: string): Promise<FirebaseUser> {
+  let firebaseUser: FirebaseUser;
   try {
-    const cred = await createUserWithEmailAndPassword(auth, email, suffixed);
-    await sendEmailVerification(cred.user, {
-      url: window.location.origin,
-      handleCodeInApp: false,
-    });
-    return { email, profileId: params.profileId };
-  } catch (err) {
-    throw new Error(mapFirebaseAuthError(err));
+    firebaseUser = await signInWithSuffix(email, rawPassword);
+  } catch (signInErr) {
+    if (isCredentialMismatchErrorCode(extractFirebaseErrorCode(signInErr))) {
+      throw new Error(
+        'Für diese E-Mail-Adresse gibt es bereits ein Anmeldekonto. Wenn es deins ist, gib dein bisheriges Passwort ein oder setze es über „Passwort vergessen“ zurück und registriere dich danach erneut.'
+      );
+    }
+    throw new Error(mapFirebaseAuthError(signInErr));
   }
+
+  const resolved = await resolveProfileForFirebaseUser(firebaseUser);
+  if (resolved.status === 'authenticated') {
+    await signOut(auth).catch(() => {});
+    throw new Error(
+      'Für diese E-Mail-Adresse gibt es bereits ein Mitgliedsprofil. Bitte melde dich unter „Anmelden“ an.'
+    );
+  }
+  return firebaseUser;
 }
 
 /**
- * Checks whether the currently signed-in user verified their email address;
- * ONLY once verified does it link authUid, members, and loginNames.
- */
-export async function checkVerificationAndLinkProfile(
-  profileId: string
-): Promise<{ verified: boolean; profile?: UserProfile }> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Aktuell ist keine Sitzung aktiv. Bitte melde dich erneut an.');
-  }
-  await user.reload();
-  if (!user.emailVerified) {
-    return { verified: false };
-  }
-
-  const profile = await dbGetUserById(profileId);
-  if (!profile) {
-    throw new Error('Das zugehörige Mitgliederprofil wurde nicht gefunden.');
-  }
-
-  const linked = await dbLinkUserAuthAndCleanupLegacy({
-    profileId: profile.id,
-    authUid: user.uid,
-    email: user.email || profile.email,
-    name: profile.name,
-  });
-
-  return { verified: true, profile: linked || { ...profile, authUid: user.uid } };
-}
-
-export async function resendVerificationEmailForCurrentUser(): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Keine aktive Sitzung zum erneuten Versenden gefunden.');
-  }
-  await sendEmailVerification(user, {
-    url: window.location.origin,
-    handleCodeInApp: false,
-  });
-}
-
-/**
- * Registers a brand new member via Firebase Authentication + Firestore profile.
- * Never persists any plaintext password and never overwrites an existing loginNames entry.
+ * Registers a new member via Firebase Authentication + Firestore profile.
+ * Also lets former members whose profile was deleted re-register with their old account.
+ * Never persists any plaintext password.
  */
 export async function registerMemberWithAuth(params: {
   profile: Omit<UserProfile, 'id' | 'authUid'>;
@@ -388,24 +208,34 @@ export async function registerMemberWithAuth(params: {
     throw new Error('Bitte gib eine gültige E-Mail-Adresse ein.');
   }
 
+  let firebaseUser: FirebaseUser;
   try {
     const cred = await createUserWithEmailAndPassword(
       auth,
       normalizedEmail,
       applyPasswordSuffix(params.password)
     );
+    firebaseUser = cred.user;
+  } catch (err) {
+    if (extractFirebaseErrorCode(err) !== 'auth/email-already-in-use') {
+      throw new Error(mapFirebaseAuthError(err));
+    }
+    firebaseUser = await reclaimOrphanedAuthAccount(normalizedEmail, params.password);
+  }
+
+  try {
     const newUser: UserProfile = sanitizeUserProfileForClient({
       ...params.profile,
       id: `user-${Date.now()}`,
-      email: normalizedEmail,
-      authUid: cred.user.uid,
+      email: normalizeEmail(firebaseUser.email || normalizedEmail),
+      authUid: firebaseUser.uid,
     });
 
     await dbSaveUser(newUser);
-    await dbWriteMemberMapping(cred.user.uid, newUser.id);
+    await dbWriteMemberMapping(firebaseUser.uid, newUser.id);
     let loginNameConflict = false;
     if (newUser.name.trim()) {
-      const writeResult = await dbWriteLoginName(newUser.name, normalizedEmail);
+      const writeResult = await dbWriteLoginName(newUser.name, newUser.email);
       loginNameConflict = writeResult.conflict;
     }
 
@@ -471,12 +301,17 @@ export async function changeCurrentUserPassword(params: {
     throw new Error('Kein angemeldetes Firebase-Konto gefunden. Bitte melde dich erneut an.');
   }
 
+  const userEmail = user.email;
   try {
-    const credential = EmailAuthProvider.credential(
-      user.email,
-      applyPasswordSuffix(params.currentPassword)
-    );
-    await reauthenticateWithCredential(user, credential);
+    await reauthenticateWithSuffixFallback({
+      rawPassword: params.currentPassword,
+      reauthenticateFn: async (passwordAttempt) => {
+        await reauthenticateWithCredential(
+          user,
+          EmailAuthProvider.credential(userEmail, passwordAttempt)
+        );
+      },
+    });
     await updatePassword(user, applyPasswordSuffix(params.newPassword));
   } catch (err) {
     throw new Error(mapFirebaseAuthError(err));
@@ -485,6 +320,78 @@ export async function changeCurrentUserPassword(params: {
 
 export async function signOutFirebaseUser(): Promise<void> {
   await signOut(auth);
+}
+
+/**
+ * Deletes the signed-in member's own account: profile, members mapping, name login and the
+ * Firebase Auth account. Requires the current password (re-authentication) and the typed
+ * confirmation word. Präsidium office holders cannot delete themselves.
+ */
+export async function deleteOwnAccount(params: {
+  profile: UserProfile;
+  password: string;
+  confirmation: string;
+}): Promise<void> {
+  const { profile, password, confirmation } = params;
+
+  if (profile.praesidiumRole) {
+    throw new Error(
+      'Als Mitglied des Präsidiums kannst du dein Konto nicht selbst löschen. Lass dir zuerst das Amt von einem anderen Präsidiumsmitglied entziehen.'
+    );
+  }
+  if (!isAccountDeleteConfirmation(confirmation)) {
+    throw new Error(`Bitte gib zur Bestätigung „${ACCOUNT_DELETE_CONFIRM_WORD}“ ein.`);
+  }
+  const pwCheck = validateLoginPassword(password);
+  if (!pwCheck.valid) {
+    throw new Error('Bitte gib dein Passwort ein.');
+  }
+
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('Kein angemeldetes Konto gefunden. Bitte melde dich erneut an.');
+  }
+  if (profile.authUid && profile.authUid !== user.uid) {
+    throw new Error('Das Profil gehört nicht zum angemeldeten Konto. Bitte melde dich erneut an.');
+  }
+  const userEmail = user.email;
+
+  try {
+    await reauthenticateWithSuffixFallback({
+      rawPassword: password,
+      reauthenticateFn: async (passwordAttempt) => {
+        await reauthenticateWithCredential(
+          user,
+          EmailAuthProvider.credential(userEmail, passwordAttempt)
+        );
+      },
+    });
+  } catch (err) {
+    throw new Error(mapFirebaseAuthError(err));
+  }
+
+  try {
+    await dbDeleteOwnMemberData({
+      profileId: profile.id,
+      authUid: user.uid,
+      name: profile.name,
+      email: userEmail,
+    });
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      throw new Error(
+        'Das Konto konnte nicht gelöscht werden, weil die Datenbank es nicht erlaubt hat. Bitte wende dich an das Präsidium.'
+      );
+    }
+    throw new Error('Das Konto konnte nicht gelöscht werden. Bitte versuche es später erneut.');
+  }
+
+  try {
+    await deleteUser(user);
+  } catch (err) {
+    // Profile data is already gone; the leftover login account can be reused for a new registration.
+    console.error('[Auth] Anmeldekonto konnte nicht gelöscht werden:', err);
+  }
 }
 
 export async function syncLoginNameAfterProfileUpdate(
@@ -507,7 +414,7 @@ export async function syncLoginNameAfterProfileUpdate(
 }
 
 /**
- * Admin member creation using the secondary "migration" Firebase app instance
+ * Admin member creation using the secondary admin Firebase app instance
  * so the currently signed-in Präsidium admin stays logged in.
  */
 export async function createMemberWithAuthFromAdmin(params: {
@@ -529,16 +436,16 @@ export async function createMemberWithAuthFromAdmin(params: {
     throw new Error('Diese E-Mail-Adresse ist bereits vergeben.');
   }
 
-  const migrationAuth = getMigrationAuth();
+  const secondaryAuth = getSecondaryAdminAuth();
   try {
-    await signOut(migrationAuth).catch(() => {});
+    await signOut(secondaryAuth).catch(() => {});
     const cred = await createUserWithEmailAndPassword(
-      migrationAuth,
+      secondaryAuth,
       normalizedEmail,
       applyPasswordSuffix(params.password)
     );
     const uid = cred.user.uid;
-    await signOut(migrationAuth);
+    await signOut(secondaryAuth);
 
     const newUser: UserProfile = sanitizeUserProfileForClient({
       ...params.profile,
@@ -556,216 +463,13 @@ export async function createMemberWithAuthFromAdmin(params: {
     });
     return newUser;
   } catch (err) {
+    if (extractFirebaseErrorCode(err) === 'auth/email-already-in-use') {
+      throw new Error(
+        'Für diese E-Mail-Adresse gibt es noch ein Anmeldekonto (z. B. von einem gelöschten Mitglied). Die Person kann sich selbst unter „Registrieren“ mit derselben E-Mail-Adresse und ihrem bisherigen Passwort neu anlegen.'
+      );
+    }
     throw new Error(mapFirebaseAuthError(err));
   } finally {
-    await signOut(migrationAuth).catch(() => {});
+    await signOut(secondaryAuth).catch(() => {});
   }
-}
-
-/**
- * Read-only Präsidium preview of member migration status including missing
- * members and loginNames mapping entries. Never returns any plaintext passwords.
- */
-export async function getMigrationPreviewStats(): Promise<MigrationPreviewSummary> {
-  const [rawRecords, mappingSnapshot] = await Promise.all([
-    dbGetAllRawUsersForAuth(),
-    dbGetAuthMappingSnapshot(),
-  ]);
-  return analyzeMigrationCandidates(rawRecords, mappingSnapshot);
-}
-
-/**
- * Präsidium batch migration:
- * 1) Backfills missing members/{authUid} and loginNames/{name} for existing authUid profiles
- * 2) Creates Firebase Auth accounts for eligible members with legacy password and unique valid email
- *    using the isolated "migration" Auth instance, signing out after each account.
- * Idempotent and safe to re-run.
- */
-export async function runMemberBatchMigration(
-  onProgress?: (current: number, total: number, memberName: string) => void
-): Promise<BatchMigrationResult> {
-  const [rawRecords, mappingSnapshot] = await Promise.all([
-    dbGetAllRawUsersForAuth(),
-    dbGetAuthMappingSnapshot(),
-  ]);
-  const initialSummary = analyzeMigrationCandidates(rawRecords, mappingSnapshot);
-  const byId = new Map(rawRecords.map((r) => [r.id, r]));
-
-  const items: BatchMigrationItemResult[] = [];
-  let migratedCount = 0;
-  let backfilledCount = 0;
-  let skippedCount = 0;
-  let errorCount = 0;
-
-  const backfillTargets = initialSummary.missingMappingMembers;
-  const migrationTargets = initialSummary.readyToMigrateIds;
-  const totalWork = backfillTargets.length + migrationTargets.length;
-  let stepIndex = 0;
-
-  // Step A: Backfill missing members and loginNames entries for profiles that already have authUid
-  for (const missing of backfillTargets) {
-    stepIndex += 1;
-    onProgress?.(stepIndex, totalWork, missing.name);
-
-    try {
-      const addedParts: string[] = [];
-      if (missing.missingMemberMapping) {
-        await dbWriteMemberMapping(missing.authUid, missing.id);
-        addedParts.push('members');
-      }
-      if (missing.missingLoginNameMapping && missing.name && missing.email) {
-        const res = await dbWriteLoginName(missing.name, missing.email);
-        if (res.written) {
-          addedParts.push('loginNames');
-        }
-      }
-      if (addedParts.length > 0) {
-        backfilledCount += 1;
-        items.push({
-          id: missing.id,
-          name: missing.name,
-          email: missing.email,
-          status: 'backfilled',
-          reason: `${addedParts.join(' & ')} nachgetragen`,
-        });
-      } else {
-        skippedCount += 1;
-        items.push({
-          id: missing.id,
-          name: missing.name,
-          email: missing.email,
-          status: 'skipped',
-          reason: 'Name bereits einem anderen Konto zugeordnet',
-        });
-      }
-    } catch (err) {
-      errorCount += 1;
-      items.push({
-        id: missing.id,
-        name: missing.name,
-        email: missing.email,
-        status: 'error',
-        reason: mapFirebaseAuthError(err),
-      });
-    }
-  }
-
-  // Record non-migrated categories as skipped in the report without altering them
-  for (const noPw of initialSummary.withoutPasswordMembers) {
-    skippedCount += 1;
-    items.push({
-      id: noPw.id,
-      name: noPw.name,
-      email: noPw.email,
-      status: 'skipped',
-      reason: 'Kein altes Passwort hinterlegt (Mitglied wählt beim ersten Login ein neues Passwort)',
-    });
-  }
-
-  for (const invalid of initialSummary.duplicateOrInvalidEmailMembers) {
-    skippedCount += 1;
-    items.push({
-      id: invalid.id,
-      name: invalid.name,
-      email: invalid.email,
-      status: 'skipped',
-      reason:
-        invalid.reason === 'duplicate-email'
-          ? 'Doppelte E-Mail-Adresse (nicht automatisch übernommen)'
-          : invalid.reason === 'invalid-email'
-            ? 'Ungültige E-Mail-Adresse'
-            : 'Keine E-Mail-Adresse vorhanden',
-    });
-  }
-
-  // Step B: Create Auth accounts for members with legacy password and unique valid email
-  const migrationAuth = getMigrationAuth();
-  await signOut(migrationAuth).catch(() => {});
-
-  for (const id of migrationTargets) {
-    const rec = byId.get(id);
-    if (!rec) continue;
-
-    const displayName = (rec.name || '').trim() || id;
-    const email = normalizeEmail(rec.email || '');
-    const rawPw = typeof rec.password === 'string' ? rec.password : '';
-
-    stepIndex += 1;
-    onProgress?.(stepIndex, totalWork, displayName);
-
-    if (rec.authUid || !rawPw.trim() || !isValidEmail(email)) {
-      skippedCount += 1;
-      items.push({
-        id,
-        name: displayName,
-        email,
-        status: 'skipped',
-        reason: rec.authUid ? 'Bereits übernommen' : 'Voraussetzungen nicht erfüllt',
-      });
-      continue;
-    }
-
-    try {
-      const cred = await createUserWithEmailAndPassword(
-        migrationAuth,
-        email,
-        applyPasswordSuffix(rawPw)
-      );
-      const uid = cred.user.uid;
-      await signOut(migrationAuth);
-
-      await dbLinkUserAuthAndCleanupLegacy({
-        profileId: id,
-        authUid: uid,
-        email,
-        name: rec.name,
-      });
-
-      migratedCount += 1;
-      items.push({
-        id,
-        name: displayName,
-        email,
-        status: 'migrated',
-      });
-    } catch (err) {
-      const code = extractFirebaseErrorCode(err);
-      if (code === 'auth/email-already-in-use') {
-        skippedCount += 1;
-        items.push({
-          id,
-          name: displayName,
-          email,
-          status: 'skipped',
-          reason: 'Firebase-Konto für diese E-Mail existiert bereits (übersprungen)',
-        });
-      } else {
-        errorCount += 1;
-        items.push({
-          id,
-          name: displayName,
-          email,
-          status: 'error',
-          reason: mapFirebaseAuthError(err),
-        });
-      }
-    } finally {
-      await signOut(migrationAuth).catch(() => {});
-    }
-  }
-
-  const [updatedRawRecords, updatedMappings] = await Promise.all([
-    dbGetAllRawUsersForAuth(),
-    dbGetAuthMappingSnapshot(),
-  ]);
-  const summaryAfter = analyzeMigrationCandidates(updatedRawRecords, updatedMappings);
-
-  return {
-    migratedCount,
-    backfilledCount,
-    skippedCount,
-    errorCount,
-    items,
-    summaryAfter,
-  };
 }

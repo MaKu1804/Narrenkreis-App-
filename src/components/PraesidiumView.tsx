@@ -28,9 +28,7 @@ import {
   PhoneCall,
   Globe,
   Flag,
-  KeyRound,
-  RefreshCw,
-  ShieldCheck
+  RefreshCw
 } from 'lucide-react';
 import { getWhatsAppUrl, getTelUrl } from '../utils/phoneUtils';
 import { 
@@ -49,16 +47,10 @@ import {
 } from '../utils/clubLogic';
 import {
   MIN_NEW_PASSWORD_LENGTH,
-  MigrationPreviewSummary,
   svgMarkupToDataUrl,
   validateNewPassword,
 } from '../utils/authLogic';
-import {
-  BatchMigrationResult,
-  createMemberWithAuthFromAdmin,
-  getMigrationPreviewStats,
-  runMemberBatchMigration,
-} from '../utils/authService';
+import { createMemberWithAuthFromAdmin } from '../utils/authService';
 import {
   FileMigrationPreview,
   FileMigrationResult,
@@ -71,6 +63,7 @@ import {
 } from '../utils/firebaseService';
 import { ClubLogo, MemberClubLogos, VereinigungBadgeLogo } from './ClubLogo';
 import { UserAvatar } from './UserAvatar';
+import { BackupPanel } from './BackupPanel';
 
 export type PraesidiumTab = 'vereine' | 'mitglieder';
 
@@ -166,29 +159,6 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
   const [newUserError, setNewUserError] = useState<string | null>(null);
   const [isCreatingUser, setIsCreatingUser] = useState(false);
 
-  // Präsidium member batch migration state (no plaintext passwords ever stored or rendered)
-  const [migrationPreview, setMigrationPreview] = useState<MigrationPreviewSummary | null>(null);
-  const [migrationLoading, setMigrationLoading] = useState(false);
-  const [migrationError, setMigrationError] = useState<string | null>(null);
-  const [migrationRunning, setMigrationRunning] = useState(false);
-  const [migrationProgress, setMigrationProgress] = useState<string | null>(null);
-  const [migrationResult, setMigrationResult] = useState<BatchMigrationResult | null>(null);
-
-  const loadMigrationPreview = async () => {
-    setMigrationLoading(true);
-    setMigrationError(null);
-    try {
-      const summary = await getMigrationPreviewStats();
-      setMigrationPreview(summary);
-    } catch (err) {
-      setMigrationError(
-        err instanceof Error ? err.message : 'Vorschau konnte nicht geladen werden.'
-      );
-    } finally {
-      setMigrationLoading(false);
-    }
-  };
-
   // Präsidium file storage migration state (Protokolle & Vereinigung -> files/{fileId})
   const [fileMigrationPreview, setFileMigrationPreview] = useState<FileMigrationPreview | null>(null);
   const [fileMigrationLoading, setFileMigrationLoading] = useState(false);
@@ -239,31 +209,10 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
 
   React.useEffect(() => {
     if (isAuthorized && activePraesidiumTab === 'mitglieder') {
-      void loadMigrationPreview();
       void loadFileMigrationPreview();
       void loadSentEmailMigrationPreview();
     }
   }, [isAuthorized, activePraesidiumTab, allUsers.length]);
-
-  const handleStartBatchMigration = async () => {
-    setMigrationRunning(true);
-    setMigrationError(null);
-    setMigrationProgress('Starte Übernahme...');
-    try {
-      const result = await runMemberBatchMigration((current, total, memberName) => {
-        setMigrationProgress(`Übernehme ${current} von ${total}: ${memberName}`);
-      });
-      setMigrationResult(result);
-      setMigrationPreview(result.summaryAfter);
-    } catch (err) {
-      setMigrationError(
-        err instanceof Error ? err.message : 'Fehler bei der Mitglieder-Übernahme.'
-      );
-    } finally {
-      setMigrationRunning(false);
-      setMigrationProgress(null);
-    }
-  };
 
   const handleStartFileMigration = async () => {
     setFileMigrationRunning(true);
@@ -1116,201 +1065,8 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
       {/* Content Tab 2: Mitgliederverwaltung */}
       {activePraesidiumTab === 'mitglieder' && (
         <div className="space-y-4">
-          {/* Präsidium-only Firebase Auth Batch Migration Panel (zero passwords shown) */}
-          <div className="bg-white rounded-2xl border border-amber-200 p-5 shadow-xs space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-amber-700" />
-                  <span>Mitglieder-Übernahme in Firebase Authentication</span>
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Vorschau und einmalige, gefahrlos wiederholbare Übernahme bestehender Mitglieder mit altem Passwort (Passwörter werden dabei nie angezeigt).
-                </p>
-              </div>
-              <div className="flex items-center gap-2 self-start sm:self-auto">
-                <button
-                  type="button"
-                  disabled={migrationLoading || migrationRunning}
-                  onClick={loadMigrationPreview}
-                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${migrationLoading ? 'animate-spin' : ''}`} />
-                  <span>Vorschau aktualisieren</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    migrationRunning ||
-                    migrationLoading ||
-                    !migrationPreview ||
-                    (migrationPreview.readyToMigrateIds.length === 0 &&
-                      migrationPreview.missingMappingsCount === 0)
-                  }
-                  onClick={handleStartBatchMigration}
-                  className="px-3.5 py-1.5 text-xs font-bold text-slate-900 bg-amber-300 hover:bg-amber-400 disabled:opacity-50 rounded-lg shadow-2xs transition-colors flex items-center gap-1.5 cursor-pointer"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>{migrationRunning ? 'Übernahme läuft...' : 'Übernahme starten'}</span>
-                </button>
-              </div>
-            </div>
-
-            {migrationError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                <span>{migrationError}</span>
-              </div>
-            )}
-
-            {migrationProgress && (
-              <div className="p-3 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl text-xs font-medium">
-                {migrationProgress}
-              </div>
-            )}
-
-            {migrationPreview && (
-              <div className="space-y-3">
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-[11px] text-slate-500 block">Mitglieder gesamt</span>
-                    <span className="text-lg font-bold text-slate-900 tabular-nums">{migrationPreview.totalMembers}</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
-                    <span className="text-[11px] text-emerald-700 block">Schon übernommen</span>
-                    <span className="text-lg font-bold text-emerald-900 tabular-nums">{migrationPreview.alreadyMigratedCount}</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200">
-                    <span className="text-[11px] text-amber-800 block">Mit Passwort</span>
-                    <span className="text-lg font-bold text-amber-950 tabular-nums">{migrationPreview.withPasswordCount}</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200">
-                    <span className="text-[11px] text-sky-800 block">Davon unter 6 Zeichen</span>
-                    <span className="text-lg font-bold text-sky-950 tabular-nums">{migrationPreview.shortPasswordCount}</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-[11px] text-slate-600 block">Ohne Passwort</span>
-                    <span className="text-lg font-bold text-slate-900 tabular-nums">{migrationPreview.withoutPasswordCount}</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-200">
-                    <span className="text-[11px] text-rose-700 block">Doppelte / ungültige E-Mail</span>
-                    <span className="text-lg font-bold text-rose-900 tabular-nums">{migrationPreview.duplicateOrInvalidEmailCount}</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-violet-50/70 border border-violet-200">
-                    <span className="text-[11px] text-violet-800 block">Fehlende Zuordnungen</span>
-                    <span className="text-lg font-bold text-violet-950 tabular-nums">{migrationPreview.missingMappingsCount}</span>
-                  </div>
-                </div>
-
-                {migrationPreview.missingMappingsCount > 0 && (
-                  <div className="p-3 bg-violet-50/60 border border-violet-200 rounded-xl text-xs">
-                    <p className="font-semibold text-violet-900">
-                      Fehlende members- oder loginNames-Einträge ({migrationPreview.missingMappingsCount}) — werden beim Klick auf „Übernahme starten“ automatisch nachgetragen:
-                    </p>
-                    <p className="text-violet-800 mt-1">
-                      {migrationPreview.missingMappingMembers
-                        .map((m) => {
-                          const missing: string[] = [];
-                          if (m.missingMemberMapping) missing.push('members');
-                          if (m.missingLoginNameMapping) missing.push('loginNames');
-                          return `${m.name} (${missing.join(', ')})`;
-                        })
-                        .join(', ')}
-                    </p>
-                  </div>
-                )}
-
-                {/* Only count & names for < 6 char passwords (never any password values) */}
-                {migrationPreview.shortPasswordCount > 0 && (
-                  <div className="p-3 bg-sky-50/60 border border-sky-200 rounded-xl text-xs">
-                    <p className="font-semibold text-sky-900">
-                      Mitglieder mit altem Passwort unter 6 Zeichen ({migrationPreview.shortPasswordCount}) — behalten ihren Zugang beim Übernehmen:
-                    </p>
-                    <p className="text-sky-800 mt-1">
-                      {migrationPreview.shortPasswordMembers.map((m) => m.name).join(', ')}
-                    </p>
-                  </div>
-                )}
-
-                {migrationPreview.withoutPasswordCount > 0 && (
-                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs">
-                    <p className="font-semibold text-slate-800">
-                      Mitglieder ohne hinterlegtes Passwort ({migrationPreview.withoutPasswordCount}) — werden nicht automatisch übernommen:
-                    </p>
-                    <ul className="list-disc list-inside text-slate-600 mt-1 space-y-0.5">
-                      {migrationPreview.withoutPasswordMembers.map((m) => (
-                        <li key={m.id}>
-                          {m.name} ({m.email || 'keine E-Mail'})
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {migrationPreview.duplicateOrInvalidEmailCount > 0 && (
-                  <div className="p-3 bg-rose-50/60 border border-rose-200 rounded-xl text-xs">
-                    <p className="font-semibold text-rose-900">
-                      Mitglieder mit doppelter oder ungültiger E-Mail-Adresse ({migrationPreview.duplicateOrInvalidEmailCount}) — werden nicht automatisch übernommen:
-                    </p>
-                    <ul className="list-disc list-inside text-rose-800 mt-1 space-y-0.5">
-                      {migrationPreview.duplicateOrInvalidEmailMembers.map((m) => (
-                        <li key={m.id}>
-                          {m.name} ({m.email || 'keine E-Mail'}) —{' '}
-                          {m.reason === 'duplicate-email'
-                            ? 'E-Mail doppelt vergeben'
-                            : m.reason === 'invalid-email'
-                              ? 'ungültige E-Mail'
-                              : 'E-Mail fehlt'}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {migrationResult && (
-              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
-                <div className="flex flex-wrap items-center gap-3 font-bold">
-                  <span className="text-emerald-700">Übernommen: {migrationResult.migratedCount}</span>
-                  <span className="text-violet-700">Zuordnungen nachgetragen: {migrationResult.backfilledCount}</span>
-                  <span className="text-amber-700">Übersprungen: {migrationResult.skippedCount}</span>
-                  <span className="text-rose-700">Fehler: {migrationResult.errorCount}</span>
-                </div>
-                {migrationResult.items.length > 0 && (
-                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-200 border border-slate-200 rounded-lg bg-white">
-                    {migrationResult.items.map((item) => (
-                      <div key={item.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className="font-semibold text-slate-900">{item.name}</span>
-                          {item.email && <span className="text-slate-500 ml-1.5 font-mono text-[11px]">({item.email})</span>}
-                        </div>
-                        <span
-                          className={`text-[11px] font-semibold shrink-0 ${
-                            item.status === 'migrated'
-                              ? 'text-emerald-700'
-                              : item.status === 'backfilled'
-                                ? 'text-violet-700'
-                                : item.status === 'skipped'
-                                  ? 'text-amber-700'
-                                  : 'text-rose-700'
-                          }`}
-                        >
-                          {item.status === 'migrated'
-                            ? 'Übernommen'
-                            : item.status === 'backfilled'
-                              ? `Nachgetragen${item.reason ? `: ${item.reason}` : ''}`
-                              : item.status === 'skipped'
-                                ? `Übersprungen${item.reason ? `: ${item.reason}` : ''}`
-                                : `Fehler${item.reason ? `: ${item.reason}` : ''}`}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          {/* Präsidium-only data backup (download of all collections) */}
+          <BackupPanel currentUser={currentUser} />
 
           {/* One-time idempotent File Storage Migration Panel (Protokolle & Vereinigung -> files/{fileId}) */}
           <div className="bg-white rounded-2xl border border-sky-200 p-5 shadow-xs space-y-4">
@@ -2526,7 +2282,7 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
                 Mitglied wirklich löschen?
               </h3>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Möchtest du das Mitglied <strong className="text-slate-900">{userToDelete.name}</strong> ({userToDelete.email}) wirklich aus dem Narrenkreis entfernen? Der Login-Zugang und das Profil werden gelöscht.
+                Möchtest du das Mitglied <strong className="text-slate-900">{userToDelete.name}</strong> ({userToDelete.email}) wirklich aus dem Narrenkreis entfernen? Profil und Namens-Anmeldung werden gelöscht, danach kommt die Person nicht mehr in die App. Möchte sie später wieder dabei sein, kann sie sich mit derselben E-Mail-Adresse neu registrieren.
               </p>
               {userToDelete.praesidiumRole && (
                 <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-800 text-[11px] font-medium text-left">
