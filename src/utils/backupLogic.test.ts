@@ -6,6 +6,7 @@ import {
   BACKUP_COLLECTIONS,
   BACKUP_COLLECTIONS_WITH_CHUNKS,
   BACKUP_COLLECTION_LABELS,
+  BACKUP_EXCLUDED_COLLECTIONS,
   BACKUP_FORMAT,
   buildBackup,
   buildBackupFileName,
@@ -94,7 +95,9 @@ test('backup covers every top-level collection and every chunk subcollection in 
     if (m) topLevel.add(m[1]);
     if (/^ {6}match \/chunks\/\{chunkId\}/.test(line)) withChunks.add(current);
   }
-  topLevel.delete('test');
+  for (const excluded of BACKUP_EXCLUDED_COLLECTIONS) {
+    assert.ok(topLevel.delete(excluded), `excluded collection ${excluded} exists in rules`);
+  }
 
   assert.deepEqual([...topLevel].sort(), [...BACKUP_COLLECTIONS].sort());
   assert.deepEqual([...withChunks].sort(), [...BACKUP_COLLECTIONS_WITH_CHUNKS].sort());

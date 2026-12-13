@@ -753,8 +753,8 @@ service cloud.firestore {
 
     // Messenger emails (read only for sender, recipient auth token email, or Präsidium; create own; delete own/recipient/Präsidium)
     match /sentEmails/{emailId} {
-      allow read: if isPraesidium()
-        || (
+      // Private messages: only sender and recipients can read them (the Präsidium too).
+      allow read: if (
           isMember()
           && (
             ('senderUserId' in existing() && existing().senderUserId == myProfileId())
@@ -776,15 +776,10 @@ service cloud.firestore {
         && incoming().id == emailId
         && ('senderUserId' in incoming())
         && incoming().senderUserId == myProfileId();
-      allow update: if isPraesidium()
-        && isValidId(emailId)
-        && noPasswordField(incoming())
-        && isValidSentEmail(incoming())
-        && incoming().id == emailId;
+      allow update: if false;
       allow delete: if isValidId(emailId)
         && (
-          isPraesidium()
-          || (
+          (
             isMember()
             && (
               ('senderUserId' in existing() && existing().senderUserId == myProfileId())
