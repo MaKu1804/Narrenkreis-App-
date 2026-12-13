@@ -298,7 +298,9 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
     const updated: UserProfile = {
       ...editingUser,
       name: editUserName.trim(),
-      email: editUserEmail.trim(),
+      // The login e-mail of members with an account can only be changed by the member
+      // (Profil → E-Mail-Adresse ändern), so it is kept here.
+      email: editingUser.authUid ? editingUser.email : editUserEmail.trim(),
       mobile: editUserMobile.trim(),
       phone: editUserPhone.trim(),
       clubId: editUserClubId,
@@ -1966,9 +1968,18 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
                     type="email"
                     required
                     value={editUserEmail}
+                    readOnly={Boolean(editingUser?.authUid)}
+                    disabled={Boolean(editingUser?.authUid)}
                     onChange={(e) => setEditUserEmail(e.target.value)}
-                    className="w-full text-sm px-3 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500"
+                    className={`w-full text-sm px-3 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 ${
+                      editingUser?.authUid ? 'bg-slate-100 text-slate-600 cursor-not-allowed' : ''
+                    }`}
                   />
+                  {editingUser?.authUid && (
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Das ist die Anmelde-Adresse. Das Mitglied ändert sie selbst unter Profil → „E-Mail-Adresse ändern“.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">

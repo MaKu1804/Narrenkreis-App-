@@ -35,7 +35,7 @@ import {
   isAccountDeleteConfirmation,
   validateNewPassword,
 } from '../utils/authLogic';
-import { changeCurrentUserPassword, deleteOwnAccount } from '../utils/authService';
+import { changeCurrentUserPassword, deleteOwnAccount, requestOwnEmailChange } from '../utils/authService';
 import { ClubLogo, MemberClubLogos } from './ClubLogo';
 import { ClubSelector } from './ClubSelector';
 import { MessengerView } from './MessengerView';
@@ -115,6 +115,36 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [passwordChangeSuccess, setPasswordChangeSuccess] = useState<string | null>(null);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
 
+  // Login e-mail change (confirmation link from Firebase)
+  const [showEmailChange, setShowEmailChange] = useState(false);
+  const [newEmailInput, setNewEmailInput] = useState('');
+  const [emailChangePassword, setEmailChangePassword] = useState('');
+  const [emailChangeError, setEmailChangeError] = useState<string | null>(null);
+  const [isRequestingEmailChange, setIsRequestingEmailChange] = useState(false);
+  const [emailChangeSentTo, setEmailChangeSentTo] = useState<string | null>(null);
+
+  const handleRequestEmailChange = async () => {
+    if (isRequestingEmailChange) return;
+    setEmailChangeError(null);
+    setIsRequestingEmailChange(true);
+    try {
+      const sentTo = await requestOwnEmailChange({
+        newEmail: newEmailInput,
+        password: emailChangePassword,
+      });
+      setEmailChangeSentTo(sentTo);
+      setShowEmailChange(false);
+      setNewEmailInput('');
+      setEmailChangePassword('');
+    } catch (err) {
+      setEmailChangeError(
+        err instanceof Error ? err.message : 'Der Bestätigungslink konnte nicht gesendet werden.'
+      );
+    } finally {
+      setIsRequestingEmailChange(false);
+    }
+  };
+
   // Own account deletion (DSGVO)
   const [showDeleteAccount, setShowDeleteAccount] = useState(false);
   const [deletePasswordInput, setDeletePasswordInput] = useState('');
@@ -168,7 +198,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
-    const effectiveEmail = hasPraesidiumRole ? email.trim() : currentUser.email;
+    // The login e-mail is changed via „E-Mail-Adresse ändern“ (Firebase confirmation link).
+    const effectiveEmail = currentUser.email;
 
     const candidate: Partial<UserProfile> = {
       name,
@@ -581,37 +612,103 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     />
                   </div>
 
-                  {/* Email */}
+                  {/* Email (login address, changed via Firebase confirmation link) */}
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
                       <span>E-Mail-Adresse *</span>
-                      {!hasPraesidiumRole && (
-                        <Lock className="w-3 h-3 text-slate-400" aria-hidden="true" />
-                      )}
+                      <Lock className="w-3 h-3 text-slate-400" aria-hidden="true" />
                     </label>
                     <input
                       type="email"
-                      required
-                      readOnly={!hasPraesidiumRole}
-                      disabled={!hasPraesidiumRole}
-                      value={hasPraesidiumRole ? email : currentUser.email}
-                      onChange={(e) => {
-                        if (hasPraesidiumRole) {
-                          setEmail(e.target.value);
-                        }
-                      }}
-                      placeholder="name@karneval-bruchsal.de"
+                      readOnly
+                      disabled
+                      value={currentUser.email}
                       style={{ fontSize: '16px' }}
-                      className={`w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 ${
-                        !hasPraesidiumRole
-                          ? 'bg-slate-100 text-slate-600 cursor-not-allowed'
-                          : ''
-                      }`}
+                      className="w-full text-base sm:text-sm px-3.5 py-2.5 rounded-lg border border-slate-300 bg-slate-100 text-slate-600 cursor-not-allowed"
                     />
-                    {!hasPraesidiumRole && (
-                      <p className="text-[11px] text-slate-500 mt-1">
-                        Die Anmelde-E-Mail-Adresse kann nur durch das Präsidium geändert werden.
+                    {emailChangeSentTo ? (
+                      <p className="text-[11px] text-emerald-700 mt-1.5 leading-relaxed" role="status">
+                        Bestätigungslink an {emailChangeSentTo} geschickt. Tippe in der Mail auf den Link und melde dich
+                        danach mit der neuen Adresse an. Bis dahin gilt die bisherige Adresse.
                       </p>
+                    ) : !showEmailChange ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowEmailChange(true);
+                          setEmailChangeError(null);
+                        }}
+                        className="mt-1.5 text-[11px] font-semibold text-sky-700 hover:text-sky-800 underline underline-offset-2 cursor-pointer"
+                      >
+                        E-Mail-Adresse ändern
+                      </button>
+                    ) : (
+                      <div className="mt-2 p-3 rounded-lg border border-sky-200 bg-sky-50/60 space-y-2.5">
+                        <p className="text-[11px] text-slate-600 leading-relaxed">
+                          Wir schicken einen Bestätigungslink an die neue Adresse. Erst nach dem Klick darauf gilt sie für
+                          die Anmeldung, und dein Profil übernimmt sie automatisch.
+                        </p>
+                        {emailChangeError && (
+                          <p className="text-[11px] text-rose-700 font-semibold" role="alert">
+                            {emailChangeError}
+                          </p>
+                        )}
+                        <input
+                          type="email"
+                          autoComplete="email"
+                          value={newEmailInput}
+                          onChange={(e) => setNewEmailInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleRequestEmailChange();
+                            }
+                          }}
+                          placeholder="Neue E-Mail-Adresse"
+                          aria-label="Neue E-Mail-Adresse"
+                          style={{ fontSize: '16px' }}
+                          className="w-full text-base sm:text-sm px-3 py-2 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500"
+                        />
+                        <input
+                          type="password"
+                          autoComplete="current-password"
+                          value={emailChangePassword}
+                          onChange={(e) => setEmailChangePassword(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleRequestEmailChange();
+                            }
+                          }}
+                          placeholder="Dein Passwort"
+                          aria-label="Dein Passwort zur Bestätigung"
+                          style={{ fontSize: '16px' }}
+                          className="w-full text-base sm:text-sm px-3 py-2 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500"
+                        />
+                        <div className="flex gap-2 justify-end">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowEmailChange(false);
+                              setNewEmailInput('');
+                              setEmailChangePassword('');
+                              setEmailChangeError(null);
+                            }}
+                            disabled={isRequestingEmailChange}
+                            className="px-3 py-1.5 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                          >
+                            Abbrechen
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleRequestEmailChange()}
+                            disabled={isRequestingEmailChange}
+                            className="px-3 py-1.5 text-[11px] font-semibold text-white bg-sky-700 hover:bg-sky-800 disabled:opacity-60 rounded-md cursor-pointer"
+                          >
+                            {isRequestingEmailChange ? 'Sende Link…' : 'Bestätigungslink senden'}
+                          </button>
+                        </div>
+                      </div>
                     )}
                   </div>
 

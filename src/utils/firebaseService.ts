@@ -807,7 +807,8 @@ export async function dbGetLoginNameEmail(
 
 export async function dbWriteLoginName(
   name: string,
-  email: string
+  email: string,
+  profileId?: string
 ): Promise<{ written: boolean; conflict: boolean }> {
   const key = normalizeLoginNameKey(name);
   const normalizedEmail = normalizeEmail(email);
@@ -821,7 +822,10 @@ export async function dbWriteLoginName(
       return { written: false, conflict: true };
     }
 
-    await setDoc(doc(db, 'loginNames', key), { email: normalizedEmail });
+    await setDoc(
+      doc(db, 'loginNames', key),
+      profileId ? { email: normalizedEmail, profileId } : { email: normalizedEmail }
+    );
     return { written: true, conflict: false };
   } catch (err) {
     if (isPermissionDeniedError(err)) {
@@ -882,6 +886,50 @@ export async function dbDeleteOwnMemberData(params: {
 }
 
 /**
+ * Makes sure the member's own loginNames entry points to their current login e-mail and carries
+ * their profileId as owner. Adds the owner to older entries and moves the entry to a new e-mail
+ * after an e-mail change. An entry of another member with the same name is never overwritten
+ * (the Firestore rules refuse it) and is reported as a conflict.
+ */
+export async function dbClaimOwnLoginName(
+  name: string,
+  email: string,
+  profileId: string
+): Promise<{ written: boolean; conflict: boolean }> {
+  const key = normalizeLoginNameKey(name);
+  const normalizedEmail = normalizeEmail(email);
+  if (!key || !normalizedEmail || !profileId) {
+    return { written: false, conflict: false };
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'loginNames', key));
+    if (snap.exists()) {
+      const data = snap.data() as { email?: unknown; profileId?: unknown };
+      const existingEmail = typeof data.email === 'string' ? normalizeEmail(data.email) : '';
+      const existingOwner = typeof data.profileId === 'string' ? data.profileId : '';
+      if (existingEmail === normalizedEmail && existingOwner === profileId) {
+        return { written: false, conflict: false };
+      }
+      const ownedByMe = existingOwner === profileId;
+      const legacyEntryForMyEmail = !existingOwner && existingEmail === normalizedEmail;
+      if (!ownedByMe && !legacyEntryForMyEmail) {
+        // Same name, but somebody else's entry: never overwrite (also not as Präsidium).
+        return { written: false, conflict: true };
+      }
+    }
+    await setDoc(doc(db, 'loginNames', key), { email: normalizedEmail, profileId });
+    return { written: true, conflict: false };
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      return { written: false, conflict: true };
+    }
+    console.error('[Firestore loginNames übernehmen]:', err);
+    return { written: false, conflict: false };
+  }
+}
+
+/**
  * Ensures both members/{authUid} and loginNames/{lowercaseName} exist and match
  * for a signed-in member. Never overwrites a loginNames entry belonging to another email.
  */
@@ -906,18 +954,11 @@ export async function dbEnsureMemberAndLoginMappings(params: {
   const targetEmail = normalizeEmail(profile.email || fallbackEmail || '');
   const trimmedName = (profile.name || '').trim();
   if (trimmedName && isValidEmail(targetEmail)) {
-    const existingLogin = await dbGetLoginNameEmail(trimmedName);
-    if (!existingLogin.permissionDenied) {
-      if (existingLogin.email && existingLogin.email !== targetEmail) {
-        loginNameConflict = true;
-      } else if (!existingLogin.email) {
-        tasks.push(
-          dbWriteLoginName(trimmedName, targetEmail).then((res) => {
-            if (res.conflict) loginNameConflict = true;
-          })
-        );
-      }
-    }
+    tasks.push(
+      dbClaimOwnLoginName(trimmedName, targetEmail, profile.id).then((res) => {
+        if (res.conflict) loginNameConflict = true;
+      })
+    );
   }
 
   if (tasks.length > 0) {
@@ -952,7 +993,7 @@ export async function dbLinkUserAuthAndCleanupLegacy(params: {
 
   await Promise.all([
     dbWriteMemberMapping(authUid, profileId),
-    name ? dbWriteLoginName(name, normalizedEmail).then(() => {}) : Promise.resolve(),
+    name ? dbWriteLoginName(name, normalizedEmail, profileId).then(() => {}) : Promise.resolve(),
   ]);
 
   return dbGetUserById(profileId);

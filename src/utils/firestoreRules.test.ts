@@ -165,5 +165,29 @@ test('members may delete only their own profile and members mapping (account del
   );
 
   const loginNamesBlock = extractMatchBlock(rulesText, 'match /loginNames/{nameKey}');
-  assert.match(loginNamesBlock, /allow delete: if isLoginNameKey\(nameKey\)\s*&& \(isPraesidium\(\) \|\| authTokenEmailMatches\(existing\(\)\.email\)\);/);
+  assert.match(loginNamesBlock, /allow delete: if isLoginNameKey\(nameKey\)\s*&& \(\s*isPraesidium\(\)\s*\|\| authTokenEmailMatches\(existing\(\)\.email\)\s*\|\| \('profileId' in existing\(\) && existing\(\)\.profileId == myProfileId\(\)\)\s*\);/);
+});
+
+test('profile e-mail may only change to the login e-mail confirmed by Firebase', () => {
+  const block = extractMatchBlock(rulesText, 'match /users/{userId}');
+  const update = block.slice(block.indexOf('allow update'), block.indexOf('allow delete'));
+  // member branch: unchanged or equal to the auth token e-mail
+  assert.match(
+    update,
+    /incoming\(\)\.email\.lower\(\) == existing\(\)\.email\.lower\(\)\s*\|\|\s*authTokenEmailMatches\(incoming\(\)\.email\)/
+  );
+  // Präsidium branch: cannot change the login e-mail of other members with an account
+  assert.match(update, /isPraesidium\(\)[\s\S]*!\('authUid' in existing\(\)\)/);
+  assert.match(update, /existing\(\)\.authUid == request\.auth\.uid && authTokenEmailMatches\(incoming\(\)\.email\)/);
+});
+
+test('loginNames entries can carry their owner profileId, and only the owner may move them', () => {
+  assert.match(rulesText, /hasOnly\(\['email', 'profileId'\]\)/);
+  assert.match(rulesText, /function isOwnLoginNameOwner\(data\)/);
+  const block = extractMatchBlock(rulesText, 'match /loginNames/{nameKey}');
+  assert.match(block, /authTokenEmailMatches\(incoming\(\)\.email\) && isOwnLoginNameOwner\(incoming\(\)\)/);
+  assert.match(
+    block,
+    /existing\(\)\.profileId == myProfileId\(\)\s*&& 'profileId' in incoming\(\)\s*&& incoming\(\)\.profileId == myProfileId\(\)\s*&& authTokenEmailMatches\(incoming\(\)\.email\)/
+  );
 });
