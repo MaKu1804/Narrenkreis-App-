@@ -21,7 +21,7 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
     blocks: [
       {
         paragraphs: [
-          'Verantwortlich für die Datenverarbeitung in dieser App ist der Narrenkreis Bruchsal (Interessensgemeinschaft in Sachen Fasnacht), 76646 Bruchsal, vertreten durch Lars Dettweiler.',
+          'Verantwortlich für die Datenverarbeitung in dieser App ist der Narrenkreis Bruchsal (Interessensgemeinschaft in Sachen Fasnacht), c/o Lars Dettweiler, Sandäckerweg 2, 76646 Bruchsal, vertreten durch Lars Dettweiler.',
           'E-Mail: Larsdettweiler@web.de · Telefon: +49 175 5212337. Weitere Angaben finden Sie im Impressum.',
           'Bei Fragen zum Datenschutz und zur Ausübung Ihrer Rechte können Sie sich jederzeit an diese Adresse oder an ein Mitglied des Präsidiums wenden.',
         ],

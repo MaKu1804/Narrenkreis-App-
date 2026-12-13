@@ -71,6 +71,8 @@ export const LegalModal: React.FC<LegalModalProps> = ({
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
                 <div className="font-bold text-slate-900 text-base">Narrenkreis Bruchsal</div>
                 <div className="text-slate-600">Interessensgemeinschaft in Sachen Fasnacht</div>
+                <div className="text-slate-600">c/o Lars Dettweiler</div>
+                <div className="text-slate-600">Sandäckerweg 2</div>
                 <div className="text-slate-600">76646 Bruchsal</div>
               </div>
 
