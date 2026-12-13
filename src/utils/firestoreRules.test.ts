@@ -87,6 +87,11 @@ test('clubs allows public read for registration while mutations require Praesidi
 test('sentEmails are private: only sender and token email recipients may read or delete, nobody may update', () => {
   const block = extractMatchBlock(rulesText, 'match /sentEmails/{emailId}');
   assert.equal(/allow read:\s*if\s*isMember\(\)/.test(block), false);
+  assert.match(block, /allow get:/);
+  assert.match(block, /allow list:/);
+  const listSection = block.slice(block.indexOf('allow list:'), block.indexOf('allow create:'));
+  assert.equal(/is list/.test(listSection), false);
+  assert.equal(/'recipientEmails' in existing\(\)/.test(listSection), false);
   assert.match(block, /existing\(\)\.senderUserId == myProfileId\(\)/);
   assert.match(block, /request\.auth\.token\.email in existing\(\)\.recipientEmails/);
   assert.equal(/isPraesidium\(\)/.test(block), false);

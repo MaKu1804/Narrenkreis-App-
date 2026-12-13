@@ -598,7 +598,7 @@ service cloud.firestore {
     // Member profiles (self-edit restricted; roles, distributor flags, email, authUid, foreign profiles Präsidium-only; password field banned)
     match /users/{userId} {
       allow read: if isMember()
-        || (isSignedIn() && existing().get('authUid', '') == request.auth.uid);
+        || (isSignedIn() && existing().authUid == request.auth.uid);
       allow create: if isValidId(userId)
         && noPasswordField(incoming())
         && isValidUserProfile(incoming())
@@ -785,21 +785,31 @@ service cloud.firestore {
         && (isPraesidium() || (isMember() && existing().organizerId == myProfileId()));
     }
 
-    // Messenger emails (read only for sender, recipient auth token email, or Präsidium; create own; delete own/recipient/Präsidium)
+    // Messenger emails (read only for sender or recipient token email; create own; delete own/recipient; updates disabled)
     match /sentEmails/{emailId} {
-      // Private messages: only sender and recipients can read them (the Präsidium too).
-      allow read: if (
-          isMember()
-          && (
-            ('senderUserId' in existing() && existing().senderUserId == myProfileId())
-            || (
-              hasAuthTokenEmail()
-              && 'recipientEmails' in existing()
-              && existing().recipientEmails is list
-              && (
-                request.auth.token.email in existing().recipientEmails
-                || request.auth.token.email.lower() in existing().recipientEmails
-              )
+      // Private messages: only sender and recipients can read them.
+      allow get: if isValidId(emailId)
+        && isMember()
+        && (
+          ('senderUserId' in existing() && existing().senderUserId == myProfileId())
+          || (
+            hasAuthTokenEmail()
+            && 'recipientEmails' in existing()
+            && existing().recipientEmails is list
+            && (
+              request.auth.token.email in existing().recipientEmails
+              || request.auth.token.email.lower() in existing().recipientEmails
+            )
+          )
+        );
+      allow list: if isMember()
+        && (
+          existing().senderUserId == myProfileId()
+          || (
+            hasAuthTokenEmail()
+            && (
+              request.auth.token.email in existing().recipientEmails
+              || request.auth.token.email.lower() in existing().recipientEmails
             )
           )
         );
