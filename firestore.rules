@@ -184,8 +184,14 @@ service cloud.firestore {
 
     function isValidLoginNameMapping(data) {
       return data.keys().hasAll(['email'])
-        && data.keys().hasOnly(['email'])
-        && data.email is string && data.email.size() > 2 && data.email.size() <= 254;
+        && data.keys().hasOnly(['email', 'profileId'])
+        && data.email is string && data.email.size() > 2 && data.email.size() <= 254
+        && (!('profileId' in data) || (data.profileId is string && isValidId(data.profileId)));
+    }
+
+    // Optional owner of a loginNames entry: if set, it must be the caller's own profile.
+    function isOwnLoginNameOwner(data) {
+      return !('profileId' in data) || data.profileId == myProfileId();
     }
 
     function isValidFileChunk(data) {
@@ -525,7 +531,10 @@ service cloud.firestore {
         && noPasswordField(incoming())
         && isValidLoginNameMapping(incoming())
         && !exists(/databases/$(database)/documents/loginNames/$(nameKey))
-        && (isPraesidium() || authTokenEmailMatches(incoming().email));
+        && (
+          isPraesidium()
+          || (authTokenEmailMatches(incoming().email) && isOwnLoginNameOwner(incoming()))
+        );
       allow update: if isLoginNameKey(nameKey)
         && noPasswordField(incoming())
         && isValidLoginNameMapping(incoming())
@@ -534,10 +543,23 @@ service cloud.firestore {
           || (
             authTokenEmailMatches(existing().email)
             && authTokenEmailMatches(incoming().email)
+            && isOwnLoginNameOwner(incoming())
+          )
+          // Owner moves their entry to a new login e-mail after an e-mail change
+          || (
+            'profileId' in existing()
+            && existing().profileId == myProfileId()
+            && 'profileId' in incoming()
+            && incoming().profileId == myProfileId()
+            && authTokenEmailMatches(incoming().email)
           )
         );
       allow delete: if isLoginNameKey(nameKey)
-        && (isPraesidium() || authTokenEmailMatches(existing().email));
+        && (
+          isPraesidium()
+          || authTokenEmailMatches(existing().email)
+          || ('profileId' in existing() && existing().profileId == myProfileId())
+        );
     }
 
     // Mapping Firebase Auth UID -> users profileId
@@ -596,7 +618,15 @@ service cloud.firestore {
         && isValidUserProfile(incoming())
         && incoming().id == userId
         && (
-          isPraesidium()
+          (
+            isPraesidium()
+            // Login e-mail lives in Firebase Auth: the Präsidium cannot change it for others
+            && (
+              !('authUid' in existing())
+              || incoming().email.lower() == existing().get('email', '').lower()
+              || (existing().authUid == request.auth.uid && authTokenEmailMatches(incoming().email))
+            )
+          )
           || (
             isMember()
             && existing().id == myProfileId()
@@ -606,7 +636,11 @@ service cloud.firestore {
             && incoming().authUid == existing().authUid
             && 'email' in existing()
             && existing().email is string
-            && incoming().email.lower() == existing().email.lower()
+            // E-mail stays, or follows the login e-mail confirmed by Firebase
+            && (
+              incoming().email.lower() == existing().email.lower()
+              || authTokenEmailMatches(incoming().email)
+            )
             && isRoleUnchanged('praesidiumRole')
             && isRoleUnchanged('vereinigungRole')
             && isBoolFlagUnchanged('isPraesident')

@@ -1,0 +1,41 @@
+# Automatische Prüfung bei jedem Hochladen (AI Studio, Claude oder von Hand):
+# TypeScript, alle Tests und ein kompletter Build. Ergebnis als grüner Haken oder rotes Kreuz im Repo.
+name: Prüfung
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pruefung-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pruefen:
+    name: Typen, Tests und Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+
+      - name: Node.js einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Abhängigkeiten installieren
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript prüfen
+        run: npm run lint
+
+      - name: Tests
+        run: npm test
+
+      - name: App bauen
+        run: npm run build

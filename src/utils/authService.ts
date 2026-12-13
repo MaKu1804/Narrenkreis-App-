@@ -10,6 +10,7 @@ import {
   reauthenticateWithCredential,
   EmailAuthProvider,
   deleteUser,
+  verifyBeforeUpdateEmail,
 } from 'firebase/auth';
 import { auth, getSecondaryAdminAuth } from './firebase';
 import { UserProfile } from './clubLogic';
@@ -52,6 +53,24 @@ export const MISSING_PROFILE_MESSAGE =
   'Zu diesem Anmeldekonto gibt es kein Mitgliedsprofil mehr. Du kannst dich unter „Registrieren“ mit derselben E-Mail-Adresse und deinem bisherigen Passwort neu anlegen.';
 
 /**
+ * The login e-mail (Firebase Auth) is the single source of truth. If the profile shows another
+ * address – after a confirmed e-mail change or an old edit in the Präsidium – the profile is
+ * updated to the login e-mail so name login, messages and password reset work again.
+ */
+async function syncProfileEmailWithLogin(
+  profile: UserProfile,
+  firebaseUser: FirebaseUser
+): Promise<UserProfile> {
+  const loginEmail = normalizeEmail(firebaseUser.email || '');
+  if (!loginEmail || normalizeEmail(profile.email || '') === loginEmail) {
+    return profile;
+  }
+  const updated: UserProfile = { ...profile, email: loginEmail };
+  await dbSaveUser(updated);
+  return updated;
+}
+
+/**
  * Resolves a signed-in Firebase Auth user to their Narrenkreis UserProfile.
  * Uses members/{authUid} first, then falls back to users where authUid == uid,
  * and re-creates missing members / loginNames entries on the way.
@@ -61,8 +80,9 @@ export async function resolveProfileForFirebaseUser(
 ): Promise<ResolvedAuthProfileResult> {
   const mappedProfileId = await dbGetMemberMapping(firebaseUser.uid);
   if (mappedProfileId) {
-    const profile = await dbGetUserById(mappedProfileId);
-    if (profile) {
+    const storedProfile = await dbGetUserById(mappedProfileId);
+    if (storedProfile) {
+      const profile = await syncProfileEmailWithLogin(storedProfile, firebaseUser);
       await dbEnsureMemberAndLoginMappings({
         authUid: firebaseUser.uid,
         profile,
@@ -74,12 +94,13 @@ export async function resolveProfileForFirebaseUser(
 
   const byAuthUid = await dbFindRawUserByAuthUid(firebaseUser.uid);
   if (byAuthUid) {
+    const profile = await syncProfileEmailWithLogin(byAuthUid, firebaseUser);
     await dbEnsureMemberAndLoginMappings({
       authUid: firebaseUser.uid,
-      profile: byAuthUid,
+      profile,
       fallbackEmail: firebaseUser.email,
     });
-    return { status: 'authenticated', profile: byAuthUid };
+    return { status: 'authenticated', profile };
   }
 
   return { status: 'missing' };
@@ -235,7 +256,7 @@ export async function registerMemberWithAuth(params: {
     await dbWriteMemberMapping(firebaseUser.uid, newUser.id);
     let loginNameConflict = false;
     if (newUser.name.trim()) {
-      const writeResult = await dbWriteLoginName(newUser.name, newUser.email);
+      const writeResult = await dbWriteLoginName(newUser.name, newUser.email, newUser.id);
       loginNameConflict = writeResult.conflict;
     }
 
@@ -316,6 +337,51 @@ export async function changeCurrentUserPassword(params: {
   } catch (err) {
     throw new Error(mapFirebaseAuthError(err));
   }
+}
+
+/**
+ * Starts an e-mail change for the signed-in member. Firebase sends a confirmation link to the
+ * new address; only after clicking it does the login e-mail change. The profile follows
+ * automatically on the next sign-in (syncProfileEmailWithLogin).
+ */
+export async function requestOwnEmailChange(params: {
+  newEmail: string;
+  password: string;
+}): Promise<string> {
+  const newEmail = normalizeEmail(params.newEmail);
+  if (!isValidEmail(newEmail)) {
+    throw new Error('Bitte gib eine gültige E-Mail-Adresse ein.');
+  }
+  if (!params.password.trim()) {
+    throw new Error('Bitte gib dein Passwort ein.');
+  }
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('Kein angemeldetes Konto gefunden. Bitte melde dich erneut an.');
+  }
+  if (newEmail === normalizeEmail(user.email)) {
+    throw new Error('Das ist bereits deine Anmelde-E-Mail-Adresse.');
+  }
+
+  const currentEmail = user.email;
+  try {
+    await reauthenticateWithSuffixFallback({
+      rawPassword: params.password,
+      reauthenticateFn: async (passwordAttempt) => {
+        await reauthenticateWithCredential(
+          user,
+          EmailAuthProvider.credential(currentEmail, passwordAttempt)
+        );
+      },
+    });
+    await verifyBeforeUpdateEmail(user, newEmail, {
+      url: window.location.origin,
+      handleCodeInApp: false,
+    });
+  } catch (err) {
+    throw new Error(mapFirebaseAuthError(err));
+  }
+  return newEmail;
 }
 
 export async function signOutFirebaseUser(): Promise<void> {
@@ -407,7 +473,7 @@ export async function syncLoginNameAfterProfileUpdate(
     await dbDeleteLoginName(prevName, prevEmail);
   }
   if (nextName && nextEmail) {
-    const writeResult = await dbWriteLoginName(nextName, nextEmail);
+    const writeResult = await dbWriteLoginName(nextName, nextEmail, updatedUser.id);
     return { loginNameConflict: writeResult.conflict };
   }
   return { loginNameConflict: false };

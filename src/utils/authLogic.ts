@@ -220,6 +220,7 @@ export function mapFirebaseAuthError(error: unknown): string {
     case 'auth/user-not-found':
       return 'E-Mail-Adresse oder Passwort ist falsch. Bitte überprüfe deine Eingaben.';
     case 'auth/invalid-email':
+    case 'auth/invalid-new-email':
       return 'Bitte gib eine gültige E-Mail-Adresse ein.';
     case 'auth/user-disabled':
       return 'Dieses Benutzerkonto wurde deaktiviert. Bitte wende dich an das Präsidium.';
