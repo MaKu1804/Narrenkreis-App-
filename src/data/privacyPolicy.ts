@@ -107,7 +107,7 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
     blocks: [
       {
         paragraphs: [
-          'Nachrichten, die Sie über die App versenden, speichern wir mit Absender, Empfängern, Betreff, Inhalt und Zeitpunkt. Lesen können sie der Absender, die Empfänger und – zur Verwaltung und zur Klärung von Missbrauch – die Mitglieder des Präsidiums.',
+          'Nachrichten, die Sie über die App versenden, speichern wir mit Absender, Empfängern, Betreff, Inhalt und Zeitpunkt. Lesen können sie nur der Absender und die Empfänger – auch das Präsidium hat keinen Zugriff auf Nachrichten, die nicht an es gerichtet sind.',
           'Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO.',
         ],
       },
@@ -118,7 +118,7 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
     blocks: [
       {
         paragraphs: [
-          'Das Präsidium kann eine vollständige Datensicherung aller Inhalte der App herunterladen, um Daten nach einem Fehler oder einem versehentlichen Löschen wiederherstellen zu können. Die Sicherungsdateien werden sicher aufbewahrt, nicht weitergegeben und spätestens nach 12 Monaten gelöscht.',
+          'Das Präsidium kann eine Datensicherung der Inhalte der App herunterladen (ohne private Nachrichten), um Daten nach einem Fehler oder einem versehentlichen Löschen wiederherstellen zu können. Die Sicherungsdateien werden sicher aufbewahrt, nicht weitergegeben und spätestens nach 12 Monaten gelöscht.',
           'Rechtsgrundlage ist Art. 6 Abs. 1 lit. f DSGVO (berechtigtes Interesse an der Sicherheit und Verfügbarkeit der Daten) in Verbindung mit Art. 32 DSGVO.',
         ],
       },
