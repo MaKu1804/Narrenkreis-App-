@@ -29,11 +29,6 @@ import {
   SentEmail,
   VereinigungEntry,
   VereinigungSettings,
-  SentEmailMigrationPreview,
-  SentEmailMigrationResult,
-  buildCompleteRecipientEmails,
-  doesSentEmailNeedRecipientBackfill,
-  computeSentEmailMigrationPreview,
 } from './clubLogic';
 import {
   OzmForumPost,
@@ -230,17 +225,7 @@ async function fetchScopedSentEmails(params: {
   profileId?: string;
   userEmail?: string;
 }): Promise<SentEmail[]> {
-  if (params.isPraesidium) {
-    const snap = await getDocs(collection(db, 'sentEmails'));
-    const list: SentEmail[] = [];
-    snap.forEach((d) => {
-      const data = d.data() as SentEmail;
-      list.push({ ...data, id: data.id || d.id });
-    });
-    list.sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
-    return list;
-  }
-
+  // Messages are private: everyone (Präsidium included) loads only sent and received ones.
   const profileId = (params.profileId || '').trim();
   const tokenEmail = getScopedAuthTokenEmail(params.userEmail);
   const queries: Array<ReturnType<typeof getDocs>> = [];
@@ -501,24 +486,7 @@ export function subscribeToSentEmails(
   },
   onUpdate: (emails: SentEmail[]) => void
 ): () => void {
-  if (params.isPraesidium) {
-    return onSnapshot(
-      collection(db, 'sentEmails'),
-      (snapshot) => {
-        const list: SentEmail[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as SentEmail;
-          list.push({ ...data, id: data.id || docSnap.id });
-        });
-        list.sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
-        onUpdate(list);
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.GET, 'sentEmails');
-      }
-    );
-  }
-
+  // Messages are private: everyone (Präsidium included) listens only to sent and received ones.
   const profileId = (params.profileId || '').trim();
   const tokenEmail = getScopedAuthTokenEmail(params.userEmail);
   const sentMap = new Map<string, SentEmail>();
@@ -1396,71 +1364,6 @@ export async function dbDeleteSentEmail(emailId: string): Promise<void> {
   } catch (err) {
     console.error('[Firestore dbDeleteSentEmail Fehler]:', err);
   }
-}
-
-// ================= ONE-TIME IDEMPOTENT SENT EMAIL RECIPIENT BACKFILL =================
-
-export async function getSentEmailMigrationPreviewStats(
-  users: UserProfile[],
-  clubs: Club[]
-): Promise<SentEmailMigrationPreview> {
-  const snap = await getDocs(collection(db, 'sentEmails'));
-  const emails: SentEmail[] = [];
-  snap.forEach((d) => {
-    const data = d.data() as SentEmail;
-    emails.push({ ...data, id: data.id || d.id });
-  });
-  return computeSentEmailMigrationPreview(emails, users, clubs);
-}
-
-export async function runSentEmailRecipientMigration(
-  users: UserProfile[],
-  clubs: Club[],
-  onProgress?: (current: number, total: number, label: string) => void
-): Promise<SentEmailMigrationResult> {
-  const snap = await getDocs(collection(db, 'sentEmails'));
-  const emails: SentEmail[] = [];
-  snap.forEach((d) => {
-    const data = d.data() as SentEmail;
-    emails.push({ ...data, id: data.id || d.id });
-  });
-
-  const pending = emails.filter((e) => doesSentEmailNeedRecipientBackfill(e, users, clubs));
-  let updatedCount = 0;
-  let skippedCount = 0;
-  const errors: SentEmailMigrationResult['errors'] = [];
-
-  for (let idx = 0; idx < pending.length; idx++) {
-    const mail = pending[idx];
-    onProgress?.(idx + 1, pending.length, mail.subject || mail.id);
-
-    try {
-      const completeRecipients = buildCompleteRecipientEmails(mail, users, clubs);
-      const updatedDoc = sanitizeForFirestore({
-        ...mail,
-        id: mail.id,
-        recipientEmails: completeRecipients,
-      });
-      await setDoc(doc(db, 'sentEmails', mail.id), updatedDoc);
-      updatedCount += 1;
-    } catch (err) {
-      errors.push({
-        id: mail.id,
-        subject: mail.subject || mail.id,
-        reason: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  const previewAfter = await getSentEmailMigrationPreviewStats(users, clubs);
-  return {
-    totalChecked: emails.length,
-    updatedCount,
-    skippedCount,
-    errorCount: errors.length,
-    errors,
-    previewAfter,
-  };
 }
 
 export async function dbGetVereinigungAttachmentData(

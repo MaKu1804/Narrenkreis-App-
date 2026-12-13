@@ -115,7 +115,7 @@ export const BackupPanel: React.FC<BackupPanelProps> = ({ currentUser }) => {
           </h3>
           <p className="text-xs text-slate-500 mt-1 leading-relaxed">
             Lädt alle Daten der App als eine Datei auf dieses Gerät: Mitglieder, Vereine, Forum, Termine,
-            Protokolle, Nachrichten, Vereinigung und Oberzugmarschall-Bereich. Firebase legt im kostenlosen
+            Protokolle, Vereinigung und Oberzugmarschall-Bereich. Private Nachrichten sind nicht enthalten. Firebase legt im kostenlosen
             Tarif keine automatischen Sicherungen an.
           </p>
           <p className="text-[11px] text-slate-500 mt-1.5">

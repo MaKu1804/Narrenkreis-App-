@@ -12,7 +12,6 @@ export const BACKUP_COLLECTIONS = [
   'clubs',
   'forumPosts',
   'excursions',
-  'sentEmails',
   'protocols',
   'files',
   'vereinigungEntries',
@@ -24,6 +23,12 @@ export const BACKUP_COLLECTIONS = [
   'ozmFiles',
   'system',
 ] as const;
+
+/**
+ * Collections deliberately left out: private messages can only be read by sender and
+ * recipients (not by the Präsidium), and `test` only holds connection checks.
+ */
+export const BACKUP_EXCLUDED_COLLECTIONS = ['sentEmails', 'test'] as const;
 
 export type BackupCollectionName = (typeof BACKUP_COLLECTIONS)[number];
 
@@ -44,7 +49,6 @@ export const BACKUP_COLLECTION_LABELS: Record<BackupCollectionName, string> = {
   clubs: 'Vereine',
   forumPosts: 'Forum',
   excursions: 'Ausflüge und Termine',
-  sentEmails: 'Nachrichten',
   protocols: 'Protokolle',
   files: 'Dateien',
   vereinigungEntries: 'Vereinigung Baden-Pfalz',

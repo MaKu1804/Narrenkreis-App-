@@ -84,12 +84,13 @@ test('clubs allows public read for registration while mutations require Praesidi
   assert.match(block, /allow delete: if isPraesidium\(\)/);
 });
 
-test('sentEmails scopes read and delete to sender, token email recipient, or Praesidium', () => {
+test('sentEmails are private: only sender and token email recipients may read or delete, nobody may update', () => {
   const block = extractMatchBlock(rulesText, 'match /sentEmails/{emailId}');
   assert.equal(/allow read:\s*if\s*isMember\(\)/.test(block), false);
   assert.match(block, /existing\(\)\.senderUserId == myProfileId\(\)/);
   assert.match(block, /request\.auth\.token\.email in existing\(\)\.recipientEmails/);
-  assert.match(block, /isPraesidium\(\)/);
+  assert.equal(/isPraesidium\(\)/.test(block), false);
+  assert.match(block, /allow update: if false;/);
   assert.equal(/myProfile\(\)\.email/.test(block), false);
 });
 
