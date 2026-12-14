@@ -590,21 +590,21 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
       <div
         role="tablist"
         aria-label="Präsidium-Bereiche"
-        className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 overflow-x-auto scrollbar-none max-w-full"
+        className="grid grid-cols-2 gap-2 border-b border-slate-200 dark:border-slate-800 pb-2"
       >
         <button
           type="button"
           role="tab"
           aria-selected={activePraesidiumTab === 'vereine'}
           onClick={() => handleSelectPraesidiumTab('vereine')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap transition-all cursor-pointer ${
+          className={`min-w-0 px-2.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 text-center transition-all cursor-pointer ${
             activePraesidiumTab === 'vereine'
               ? 'bg-amber-800 text-white shadow-xs'
               : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700'
           }`}
         >
           <Building2 className="w-4 h-4 shrink-0" />
-          <span>Vereine & Präsidiumsrollen</span>
+          <span className="leading-tight">Vereine & Präsidiumsrollen</span>
           <span className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${activePraesidiumTab === 'vereine' ? 'bg-amber-950/60 text-amber-200' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'}`}>
             {clubs.length}
           </span>
@@ -615,14 +615,14 @@ export const PraesidiumView: React.FC<PraesidiumViewProps> = ({
           role="tab"
           aria-selected={activePraesidiumTab === 'mitglieder'}
           onClick={() => handleSelectPraesidiumTab('mitglieder')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap transition-all cursor-pointer ${
+          className={`min-w-0 px-2.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 text-center transition-all cursor-pointer ${
             activePraesidiumTab === 'mitglieder'
               ? 'bg-amber-800 text-white shadow-xs'
               : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700'
           }`}
         >
           <Users className="w-4 h-4 shrink-0" />
-          <span>Mitgliederverwaltung</span>
+          <span className="leading-tight">Mitgliederverwaltung</span>
           <span className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${activePraesidiumTab === 'mitglieder' ? 'bg-amber-950/60 text-amber-200' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'}`}>
             {allUsers.length}
           </span>

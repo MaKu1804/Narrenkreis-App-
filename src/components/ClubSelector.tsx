@@ -223,7 +223,7 @@ export const ClubSelector: React.FC<ClubSelectorProps> = ({
 
               {/* Fast Location Chips */}
               {locations.length > 2 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar text-xs">
+                <div className="flex flex-wrap items-center gap-1.5 pb-1 text-xs">
                   {locations.slice(0, 8).map((loc) => {
                     const isActive = activeLocationFilter === loc;
                     return (

@@ -329,7 +329,7 @@ export const OzmDateienTab: React.FC<OzmDateienTabProps> = ({
       </div>
 
       {/* Category Filter */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-xs">
+      <div className="flex flex-wrap items-center gap-1.5 pb-1 text-xs">
         {['Alle', ...OZM_FILE_CATEGORIES].map(cat => (
           <button
             key={cat}

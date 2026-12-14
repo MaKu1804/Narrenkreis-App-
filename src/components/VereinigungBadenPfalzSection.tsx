@@ -1165,7 +1165,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
         </div>
 
         {activeSubTab === 'aenderungsmitteilung' && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+          <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
             {(['Alle', ...STATUS_OPTIONS] as const).map((status) => (
               <button
                 key={status}
