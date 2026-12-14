@@ -400,7 +400,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       </div>
 
       {/* Horizontale Terminkategorie-Pills (unterhalb des Kalenders) */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-xs -mx-1 px-1">
+      <div className="flex flex-wrap items-center gap-1.5 pb-1 text-xs">
         {FILTER_CATEGORIES.map((cat) => {
           const isSelected = categoryFilter === cat;
           return (

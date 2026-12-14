@@ -529,7 +529,7 @@ export const ProtocolsView: React.FC<ProtocolsViewProps> = ({
           />
         </div>
 
-        <div className="flex items-center gap-1 overflow-x-auto pb-1 scrollbar-none text-xs">
+        <div className="flex flex-wrap items-center gap-1 pb-1 text-xs">
           {filterOptions.map((opt) => (
             <button
               key={opt}
