@@ -1,0 +1,7 @@
+{
+  "name": "narrenkreis-push",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "kv_namespaces": [{ "binding": "PUSH" }],
+  "observability": { "enabled": false }
+}
