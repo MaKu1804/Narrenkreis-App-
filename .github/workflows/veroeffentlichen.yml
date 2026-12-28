@@ -1,5 +1,5 @@
 # Veröffentlicht die App bei jeder Änderung auf main über Firebase Hosting (kostenloser Spark-Tarif).
-# Läuft erst, wenn das Secret FIREBASE_SERVICE_ACCOUNT im Repository hinterlegt ist, vorher wird übersprungen.
+# Anmeldung ohne Schlüssel (Workload Identity), einmalig eingerichtet mit scripts/automatik-einrichten.sh.
 name: Veröffentlichen
 
 on:
@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: veroeffentlichen
@@ -19,8 +20,6 @@ jobs:
     name: Auf Firebase Hosting veröffentlichen
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      HAT_SCHLUESSEL: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -35,11 +34,11 @@ jobs:
           npm test
           npm run build
 
-      - name: Veröffentlichen
-        if: env.HAT_SCHLUESSEL == 'true'
-        uses: FirebaseExtended/action-hosting-deploy@v0
+      - name: Bei Google anmelden
+        uses: google-github-actions/auth@v2
         with:
-          repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          projectId: gen-lang-client-0029892754
-          channelId: live
+          workload_identity_provider: projects/121805676313/locations/global/workloadIdentityPools/github/providers/narrenkreis
+          service_account: github-veroeffentlichen@gen-lang-client-0029892754.iam.gserviceaccount.com
+
+      - name: Veröffentlichen
+        run: npx -y firebase-tools deploy --only hosting --project gen-lang-client-0029892754 --non-interactive
