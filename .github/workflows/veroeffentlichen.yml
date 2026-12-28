@@ -1,0 +1,45 @@
+# Veröffentlicht die App bei jeder Änderung auf main über Firebase Hosting (kostenloser Spark-Tarif).
+# Läuft erst, wenn das Secret FIREBASE_SERVICE_ACCOUNT im Repository hinterlegt ist, vorher wird übersprungen.
+name: Veröffentlichen
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: veroeffentlichen
+  cancel-in-progress: false
+
+jobs:
+  veroeffentlichen:
+    name: Auf Firebase Hosting veröffentlichen
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HAT_SCHLUESSEL: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Prüfen und bauen
+        run: |
+          npm install --no-audit --no-fund
+          npm run lint
+          npm test
+          npm run build
+
+      - name: Veröffentlichen
+        if: env.HAT_SCHLUESSEL == 'true'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: gen-lang-client-0029892754
+          channelId: live
