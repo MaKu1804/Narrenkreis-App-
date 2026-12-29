@@ -45,7 +45,7 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
       {
         paragraphs: [
           'Die App und ihre Datenbank laufen auf der Infrastruktur von Google (Google Cloud und Firebase, u. a. Firebase Authentication und Cloud Firestore). Alle Inhalte der App – Profile, Beiträge, Termine, Nachrichten und hochgeladene Dateien – werden dort gespeichert.',
-          'Google verarbeitet die Daten in unserem Auftrag. Mit Google besteht ein Vertrag zur Auftragsverarbeitung nach Art. 28 DSGVO (Google Cloud/Firebase Data Processing Terms). Google kann Daten auch auf Servern in den USA verarbeiten; dazu Abschnitt 11.',
+          'Google verarbeitet die Daten in unserem Auftrag. Mit Google besteht ein Vertrag zur Auftragsverarbeitung nach Art. 28 DSGVO (Google Cloud/Firebase Data Processing Terms). Google kann Daten auch auf Servern in den USA verarbeiten; dazu Abschnitt 12.',
           'Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO (Bereitstellung des Mitgliederbereichs) und Art. 6 Abs. 1 lit. f DSGVO (berechtigtes Interesse an einem sicheren und zuverlässigen Betrieb).',
         ],
       },
@@ -86,7 +86,7 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
         heading: 'Wer Ihre Angaben sieht',
         paragraphs: [
           'Ihr Profil mit Name, Verein, Funktion und Ihren Kontaktdaten (E-Mail-Adresse, Telefonnummern und – falls angegeben – Adresse) ist für alle angemeldeten Mitglieder aller Vereine im Narrenkreis sichtbar. Das Verzeichnis soll die Abstimmung zwischen den Vereinen erleichtern. Freiwillige Angaben können Sie im Profil jederzeit ändern oder löschen.',
-          'Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO und Art. 6 Abs. 1 lit. f DSGVO (berechtigtes Interesse an der Zusammenarbeit der Vereine). Sie können der Sichtbarkeit Ihrer freiwilligen Angaben jederzeit widersprechen (Abschnitt 13).',
+          'Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO und Art. 6 Abs. 1 lit. f DSGVO (berechtigtes Interesse an der Zusammenarbeit der Vereine). Sie können der Sichtbarkeit Ihrer freiwilligen Angaben jederzeit widersprechen (Abschnitt 14).',
         ],
       },
     ],
@@ -114,7 +114,20 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
     ],
   },
   {
-    title: '8. Datensicherung',
+    title: '8. Push-Nachrichten',
+    blocks: [
+      {
+        paragraphs: [
+          'Push-Nachrichten erhalten Sie nur, wenn Sie diese im Profil einschalten und im Browser erlauben. Sie können sie dort jederzeit wieder ausschalten; beim Abmelden werden sie ebenfalls abgeschaltet.',
+          'Für den Versand nutzen wir einen Dienst bei Cloudflare, Inc. (101 Townsend Street, San Francisco, CA 94107, USA), der in unserem Auftrag arbeitet. Gespeichert werden die Push-Adresse und die Schlüssel Ihres Geräts, Ihre Konto- und Profilkennung und Ihre E-Mail-Adresse. Beim Aufruf verarbeitet Cloudflare außerdem Ihre IP-Adresse. Die Nachricht selbst nennt nur die Art (Termin, Forumsbeitrag oder Nachricht), keine Inhalte.',
+          'Zugestellt wird über den Push-Dienst Ihres Browsers oder Geräts (z. B. Google oder Apple). Dabei können Daten in die USA übermittelt werden; Cloudflare ist nach eigenen Angaben nach dem EU-US Data Privacy Framework zertifiziert.',
+          'Rechtsgrundlage ist Ihre Einwilligung (Art. 6 Abs. 1 lit. a DSGVO, § 25 Abs. 1 TDDDG). Die Daten werden gelöscht, wenn Sie Push ausschalten oder die Push-Adresse ungültig geworden ist.',
+        ],
+      },
+    ],
+  },
+  {
+    title: '9. Datensicherung',
     blocks: [
       {
         paragraphs: [
@@ -125,7 +138,7 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
     ],
   },
   {
-    title: '9. Speicherung auf Ihrem Gerät',
+    title: '10. Speicherung auf Ihrem Gerät',
     blocks: [
       {
         paragraphs: [
@@ -136,7 +149,7 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
     ],
   },
   {
-    title: '10. Karten und Links',
+    title: '11. Karten und Links',
     blocks: [
       {
         heading: 'OpenStreetMap',
@@ -154,7 +167,7 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
     ],
   },
   {
-    title: '11. Übermittlung in die USA',
+    title: '12. Übermittlung in die USA',
     blocks: [
       {
         paragraphs: [
@@ -166,7 +179,7 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
     ],
   },
   {
-    title: '12. Speicherdauer und Löschung',
+    title: '13. Speicherdauer und Löschung',
     blocks: [
       {
         list: [
@@ -175,13 +188,13 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
           'Scheiden Sie aus Ihrem Verein oder dem Narrenkreis aus, löscht das Präsidium Ihr Profil.',
           'Beiträge, Kommentare und versendete Nachrichten bleiben nach dem Löschen des Kontos mit Ihrem Namen erhalten, damit Gespräche nachvollziehbar bleiben. Auf Wunsch löscht oder anonymisiert das Präsidium sie.',
           'Protokolle und Vereinsunterlagen bewahren wir auf, solange sie für die Arbeit des Narrenkreises benötigt werden oder gesetzliche Aufbewahrungsfristen bestehen.',
-          'In Datensicherungen können gelöschte Daten noch bis zu 12 Monate enthalten sein (Abschnitt 8).',
+          'In Datensicherungen können gelöschte Daten noch bis zu 12 Monate enthalten sein (Abschnitt 9).',
         ],
       },
     ],
   },
   {
-    title: '13. Ihre Rechte',
+    title: '14. Ihre Rechte',
     blocks: [
       {
         paragraphs: ['Sie haben das Recht auf:'],
@@ -203,7 +216,7 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
     ],
   },
   {
-    title: '14. Pflicht zur Angabe von Daten',
+    title: '15. Pflicht zur Angabe von Daten',
     blocks: [
       {
         paragraphs: [
@@ -213,7 +226,7 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
     ],
   },
   {
-    title: '15. Verschlüsselung',
+    title: '16. Verschlüsselung',
     blocks: [
       {
         paragraphs: [

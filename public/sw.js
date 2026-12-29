@@ -1,5 +1,5 @@
 // Narrenkreis Bruchsal PWA Service Worker
-const CACHE_NAME = 'narrenkreis-bruchsal-v7';
+const CACHE_NAME = 'narrenkreis-bruchsal-v8';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/icon.svg',
@@ -80,5 +80,38 @@ self.addEventListener('fetch', (event) => {
         const cached = await caches.match(event.request);
         return cached || Response.error();
       })
+  );
+});
+
+// Push-Nachrichten
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = {};
+  }
+  event.waitUntil(
+    self.registration.showNotification(data.title || 'Narrenkreis', {
+      body: data.body || 'Es gibt etwas Neues.',
+      icon: '/pwa-192x192.png',
+      tag: data.tag,
+      renotify: Boolean(data.tag),
+      data: { tab: data.tab || 'forum' }
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const tab = event.notification.data?.tab || 'forum';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
+      if (windows.length) {
+        windows[0].postMessage({ type: 'OPEN_TAB', tab });
+        return windows[0].focus();
+      }
+      return self.clients.openWindow('/?tab=' + encodeURIComponent(tab));
+    })
   );
 });
