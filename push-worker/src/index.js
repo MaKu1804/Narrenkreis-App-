@@ -16,7 +16,7 @@ export const TEXTS = {
   nachricht: { title: 'Neue Nachricht', body: 'Du hast eine Nachricht erhalten.', tab: 'messages' },
 };
 
-const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /\.push\.apple\.com$/, /^updates\.push\.services\.mozilla\.com$/, /\.notify\.windows\.com$/];
+const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^jmt17\.google\.com$/, /\.push\.apple\.com$/, /^updates\.push\.services\.mozilla\.com$/, /\.notify\.windows\.com$/];
 
 export function isPushEndpoint(value) {
   try {
@@ -144,9 +144,11 @@ async function handle(request, env) {
 
   if (pathname === '/subscribe') {
     const { endpoint, keys } = input.subscription || {};
-    if (!isPushEndpoint(endpoint) || !keys?.p256dh || !keys?.auth) return reply(400, { error: 'Ungültiges Gerät' });
+    // Nur den Rechnernamen nennen, nie die vollständige Push-Adresse.
+    if (!isPushEndpoint(endpoint)) return reply(400, { error: `Unbekannter Push-Dienst: ${URL.canParse(endpoint) ? new URL(endpoint).hostname : 'ohne Adresse'}` });
+    if (!keys?.p256dh || !keys?.auth) return reply(400, { error: 'Schlüssel fehlen' });
     const metadata = { ...user, endpoint, keys: { p256dh: String(keys.p256dh), auth: String(keys.auth) } };
-    if (JSON.stringify(metadata).length > 1024) return reply(400, { error: 'Ungültiges Gerät' });
+    if (JSON.stringify(metadata).length > 1024) return reply(400, { error: 'Gerätedaten zu lang' });
     await env.PUSH.put(await deviceKey(endpoint), '', { metadata });
     return reply(200, { ok: true });
   }
