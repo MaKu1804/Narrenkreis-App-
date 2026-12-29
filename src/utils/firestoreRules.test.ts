@@ -117,9 +117,10 @@ test('forumPosts, ozmForumPosts, excursions, and protocols enforce author owners
   assert.match(protocolBlock, /allow delete: if isValidId\(protocolId\)\s*&& \(isPraesidium\(\) \|\| \(isMember\(\) && existing\(\)\.uploadedByUserId == myProfileId\(\)\)\);/);
 });
 
-test('vereinigungEntries and vereinigungSettings restrict read/write to Praesidium and Vereinigung roles and ban attachmentData', () => {
+test('members read Vereinigung news and settings; other entries and all writes stay restricted; no attachmentData', () => {
   const entriesBlock = extractMatchBlock(rulesText, 'match /vereinigungEntries/{entryId}');
-  assert.match(entriesBlock, /allow read: if canAccessVereinigung\(\);/);
+  assert.match(entriesBlock, /allow read: if canAccessVereinigung\(\) \|\| \(isMember\(\) && resource\.data\.type == 'news'\);/);
+  assert.match(entriesBlock, /allow create: if canAccessVereinigung\(\)/);
   assert.match(entriesBlock, /isValidVereinigungEntry\(incoming\(\)\)/);
 
   const validatorIdx = rulesText.indexOf('function isValidVereinigungEntry(data)');
@@ -130,7 +131,8 @@ test('vereinigungEntries and vereinigungSettings restrict read/write to Praesidi
   assert.equal(/'attachmentData'/.test(validatorBlock.replace("!('attachmentData' in data)", '')), false);
 
   const settingsBlock = extractMatchBlock(rulesText, 'match /vereinigungSettings/{settingId}');
-  assert.match(settingsBlock, /allow read: if canAccessVereinigung\(\);/);
+  assert.match(settingsBlock, /allow read: if isMember\(\);/);
+  assert.match(settingsBlock, /allow create, update: if canAccessVereinigung\(\)/);
   assert.match(settingsBlock, /isValidVereinigungSettings\(incoming\(\)\)/);
 });
 

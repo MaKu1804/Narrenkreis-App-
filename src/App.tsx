@@ -578,9 +578,8 @@ export default function App() {
     setIsSyncing(true);
     try {
       await reconnectFirestoreNetwork();
-      const includeVereinigung = isPraesidium || canManageVereinigung;
       const fresh = await syncAllFromFirestore({
-        includeVereinigung,
+        vereinigungNewsOnly: !(isPraesidium || canManageVereinigung),
         isPraesidium,
         profileId: currentUser.id,
         userEmail: currentUser.email,
@@ -608,13 +607,8 @@ export default function App() {
         setExcursions(fresh.excursions);
       }
       setSentEmails(fresh.sentEmails);
-      if (includeVereinigung) {
-        setVereinigungEntries(fresh.vereinigungEntries);
-        setVereinigungSettings(fresh.vereinigungSettings);
-      } else {
-        setVereinigungEntries([]);
-        setVereinigungSettings({ id: 'vereinigung_config', notificationEmails: [] });
-      }
+      setVereinigungEntries(fresh.vereinigungEntries);
+      setVereinigungSettings(fresh.vereinigungSettings);
       setOzmForumPosts(fresh.ozmForumPosts);
       setWurfmaterialCatalogs(prev => {
         const prevById = new Map(prev.map(c => [c.id, c]));
@@ -700,19 +694,12 @@ export default function App() {
       }
     );
 
-    let unsubVereinigung: () => void = () => {};
-    let unsubVereinigungSettings: () => void = () => {};
-    if (isPraesidium || canManageVereinigung) {
-      unsubVereinigung = subscribeToVereinigungEntries((freshEntries) => {
-        setVereinigungEntries(freshEntries);
-      });
-      unsubVereinigungSettings = subscribeToVereinigungSettings((freshSettings) => {
-        setVereinigungSettings(freshSettings);
-      });
-    } else {
-      setVereinigungEntries([]);
-      setVereinigungSettings({ id: 'vereinigung_config', notificationEmails: [] });
-    }
+    const unsubVereinigung = subscribeToVereinigungEntries((freshEntries) => {
+      setVereinigungEntries(freshEntries);
+    }, !(isPraesidium || canManageVereinigung));
+    const unsubVereinigungSettings = subscribeToVereinigungSettings((freshSettings) => {
+      setVereinigungSettings(freshSettings);
+    });
 
     const unsubOzmForum = subscribeToOzmForumPosts((freshOzmPosts) => {
       setOzmForumPosts(freshOzmPosts);
