@@ -263,7 +263,7 @@ async function fetchScopedSentEmails(params: {
 }
 
 export async function syncAllFromFirestore(options?: {
-  includeVereinigung?: boolean;
+  vereinigungNewsOnly?: boolean;
   isPraesidium?: boolean;
   profileId?: string;
   userEmail?: string;
@@ -282,7 +282,7 @@ export async function syncAllFromFirestore(options?: {
   tuevSlotFiles: TuevSlotFile[];
   ozmFiles: OberzugmarschallFile[];
 }> {
-  const includeVereinigung = Boolean(options?.includeVereinigung);
+  const newsOnly = Boolean(options?.vereinigungNewsOnly);
   try {
     const [
       uSnap,
@@ -309,10 +309,9 @@ export async function syncAllFromFirestore(options?: {
         profileId: options?.profileId,
         userEmail: options?.userEmail,
       }),
-      includeVereinigung ? getDocs(collection(db, 'vereinigungEntries')) : Promise.resolve(null),
-      includeVereinigung
-        ? getDoc(doc(db, 'vereinigungSettings', 'vereinigung_config'))
-        : Promise.resolve(null),
+      // Fehler hier dürfen den restlichen Abgleich nicht verhindern (z.B. Regeln noch nicht bereitgestellt)
+      getDocs(vereinigungEntriesSource(newsOnly)).catch(() => null),
+      getDoc(doc(db, 'vereinigungSettings', 'vereinigung_config')).catch(() => null),
       getDocs(collection(db, 'ozmForumPosts')),
       getDocs(collection(db, 'wurfmaterialCatalogs')),
       getDocs(collection(db, 'tuevAppointments')),
@@ -560,8 +559,14 @@ export function subscribeToSentEmails(
   };
 }
 
-export function subscribeToVereinigungEntries(onUpdate: (entries: VereinigungEntry[]) => void) {
-  return onSnapshot(collection(db, 'vereinigungEntries'), (snapshot) => {
+/** Mitglieder ohne Verwaltungsrecht dürfen laut Regeln nur News abfragen. */
+function vereinigungEntriesSource(newsOnly: boolean) {
+  const all = collection(db, 'vereinigungEntries');
+  return newsOnly ? query(all, where('type', '==', 'news')) : all;
+}
+
+export function subscribeToVereinigungEntries(onUpdate: (entries: VereinigungEntry[]) => void, newsOnly = false) {
+  return onSnapshot(vereinigungEntriesSource(newsOnly), (snapshot) => {
     const list: VereinigungEntry[] = [];
     snapshot.forEach(docSnap => {
       list.push(docSnap.data() as VereinigungEntry);

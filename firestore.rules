@@ -844,7 +844,8 @@ service cloud.firestore {
 
     // Vereinigung Baden-Pfalz entries & settings (Präsidium + Vereinigung roles only)
     match /vereinigungEntries/{entryId} {
-      allow read: if canAccessVereinigung();
+      // News für alle Mitglieder, Änderungsmitteilungen (Personendaten) nur für Präsidium und Vereinigung
+      allow read: if canAccessVereinigung() || (isMember() && resource.data.type == 'news');
       allow create: if canAccessVereinigung()
         && isValidId(entryId)
         && noPasswordField(incoming())
@@ -863,7 +864,8 @@ service cloud.firestore {
         && (isPraesidium() || existing().type == 'news' || existing().authorId == myProfileId());
 
       match /chunks/{chunkId} {
-        allow read: if canAccessVereinigung();
+        allow read: if canAccessVereinigung()
+          || (isMember() && get(/databases/$(database)/documents/vereinigungEntries/$(entryId)).data.type == 'news');
         allow create, update: if canAccessVereinigung()
           && isValidId(chunkId)
           && noPasswordField(incoming())
@@ -874,7 +876,8 @@ service cloud.firestore {
     }
 
     match /vereinigungSettings/{settingId} {
-      allow read: if canAccessVereinigung();
+      // Lesen für alle Mitglieder, damit das Änderungsformular die Empfänger kennt
+      allow read: if isMember();
       allow create, update: if canAccessVereinigung()
         && isValidId(settingId)
         && noPasswordField(incoming())

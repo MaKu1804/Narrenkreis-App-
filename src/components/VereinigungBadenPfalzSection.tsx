@@ -734,15 +734,17 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
         >
           <FileEdit className="w-4 h-4" />
           <span>Änderungsmitteilung</span>
-          <span
-            className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
-              activeSubTab === 'aenderungsmitteilung'
-                ? 'bg-white/20 text-white'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            {aenderungCount}
-          </span>
+          {canManageNews && (
+            <span
+              className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
+                activeSubTab === 'aenderungsmitteilung'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {aenderungCount}
+            </span>
+          )}
         </button>
       </div>
 
@@ -782,10 +784,12 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
                   <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                   <div className="space-y-1">
                     <p className="font-bold text-emerald-950 dark:text-emerald-200 text-sm">
-                      Änderungsmitteilung gespeichert & E-Mail-Versand ausgelöst
+                      {canManageNews ? 'Änderungsmitteilung gespeichert & E-Mail-Versand ausgelöst' : 'Änderungsmitteilung vorbereitet'}
                     </p>
                     <p className="text-emerald-800 dark:text-emerald-300 leading-relaxed">
-                      {dispatchConfirmation.recipients.length > 0 ? (
+                      {!canManageNews ? (
+                        <>Bitte in deiner E-Mail-App noch auf „Senden“ tippen.</>
+                      ) : dispatchConfirmation.recipients.length > 0 ? (
                         <>
                           Die Meldung wurde im App-Postfach an{' '}
                           <strong className="font-mono">
@@ -1095,41 +1099,43 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
             </div>
 
             {/* Live E-Mail Recipient Preview */}
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <Mail className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
-                  <span>E-Mail-Empfänger dieser Meldung ({targetNotificationEmails.length})</span>
-                </span>
-              </div>
-              {targetNotificationEmails.length === 0 ? (
-                <p className="text-[11px] text-amber-800 dark:text-amber-400">
-                  Hinweis: Derzeit sind noch keine Inhaber der beiden Vereinigungs-Rollen oder zusätzliche E-Mails im Präsidium hinterlegt.
-                </p>
-              ) : (
-                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  {targetNotificationEmails.map((em) => {
-                    const matchedUser = vereinigungManagers.find(
-                      (u) => (u.email || '').trim().toLowerCase() === em.toLowerCase()
-                    );
-                    return (
-                      <span
-                        key={em}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300 font-mono"
-                      >
-                        {matchedUser ? (
-                          <span>
-                            {matchedUser.name} ({matchedUser.vereinigungRole}) · {em}
-                          </span>
-                        ) : (
-                          <span>{em}</span>
-                        )}
-                      </span>
-                    );
-                  })}
+            {canManageNews && (
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <Mail className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                    <span>E-Mail-Empfänger dieser Meldung ({targetNotificationEmails.length})</span>
+                  </span>
                 </div>
-              )}
-            </div>
+                {targetNotificationEmails.length === 0 ? (
+                  <p className="text-[11px] text-amber-800 dark:text-amber-400">
+                    Hinweis: Derzeit sind noch keine Inhaber der beiden Vereinigungs-Rollen oder zusätzliche E-Mails im Präsidium hinterlegt.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {targetNotificationEmails.map((em) => {
+                      const matchedUser = vereinigungManagers.find(
+                        (u) => (u.email || '').trim().toLowerCase() === em.toLowerCase()
+                      );
+                      return (
+                        <span
+                          key={em}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300 font-mono"
+                        >
+                          {matchedUser ? (
+                            <span>
+                              {matchedUser.name} ({matchedUser.vereinigungRole}) · {em}
+                            </span>
+                          ) : (
+                            <span>{em}</span>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -1147,6 +1153,9 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
         </section>
       )}
 
+      {/* Mitglieder ohne Verwaltungsrecht sehen bei der Änderungsmitteilung nur das Formular */}
+      {(canManageNews || activeSubTab === 'news') && (
+      <>
       {/* Search & Filter Controls */}
       <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-[2px] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="relative flex-1">
@@ -1573,41 +1582,45 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
                       </div>
                     ) : (
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Noch keine Rückfragen vorhanden. Bei Fragen zu dieser Meldung einfach unten kommentieren.
+                        {canManageNews
+                          ? 'Noch keine Rückfragen vorhanden. Bei Fragen zu dieser Meldung einfach unten kommentieren.'
+                          : 'Noch keine Rückfragen vorhanden.'}
                       </p>
                     )}
 
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        maxLength={2000}
-                        placeholder="Rückfrage oder Kommentar schreiben..."
-                        aria-label="Rückfrage oder Kommentar schreiben"
-                        value={commentInputs[entry.id] || ''}
-                        onChange={(e) =>
-                          setCommentInputs((prev) => ({
-                            ...prev,
-                            [entry.id]: e.target.value,
-                          }))
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleSubmitEntryComment(entry.id);
+                    {canManageNews && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          maxLength={2000}
+                          placeholder="Rückfrage oder Kommentar schreiben..."
+                          aria-label="Rückfrage oder Kommentar schreiben"
+                          value={commentInputs[entry.id] || ''}
+                          onChange={(e) =>
+                            setCommentInputs((prev) => ({
+                              ...prev,
+                              [entry.id]: e.target.value,
+                            }))
                           }
-                        }}
-                        className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-600"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleSubmitEntryComment(entry.id)}
-                        disabled={!(commentInputs[entry.id] || '').trim()}
-                        className="px-3.5 py-2 text-xs font-bold text-slate-900 bg-amber-300 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl shadow-2xs transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Senden</span>
-                      </button>
-                    </div>
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSubmitEntryComment(entry.id);
+                            }
+                          }}
+                          className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-600"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSubmitEntryComment(entry.id)}
+                          disabled={!(commentInputs[entry.id] || '').trim()}
+                          className="px-3.5 py-2 text-xs font-bold text-slate-900 bg-amber-300 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl shadow-2xs transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Senden</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </article>
@@ -1615,6 +1628,8 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
           })
         )}
       </div>
+      </>
+      )}
 
       {/* Modal: Create / Edit News (Only for Vereinigung Managers & Präsidium) */}
       {isCreateOpen && canManageNews && (
