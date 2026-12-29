@@ -142,6 +142,7 @@ import {
   dbDeleteOzmFile,
   syncAllFromFirestore
 } from './utils/firebaseService';
+import { disablePush, notifyPush, syncPush } from './utils/pushService';
 
 export default function App() {
   // LocalStorage state with Narrenkreis Bruchsal defaults (11 offizielle Mitgliedsvereine)
@@ -423,6 +424,28 @@ export default function App() {
   const canManageVereinigung = syncedAuthProfile ? canManageVereinigungNews(currentUser) : false;
   const authenticatedMemberUid = syncedAuthProfile?.authUid || null;
 
+  // Angemeldetes Gerät dem Mitglied zuordnen und Tipps auf Benachrichtigungen öffnen.
+  useEffect(() => {
+    if (authenticatedMemberUid) void syncPush();
+  }, [authenticatedMemberUid]);
+
+  useEffect(() => {
+    const openTab = (tab: string | null) => {
+      if (tab === 'forum' || tab === 'calendar') setActiveTab(tab);
+      if (tab === 'messages') {
+        setProfileSubTab('messenger');
+        setActiveTab('profile');
+      }
+    };
+    openTab(new URLSearchParams(window.location.search).get('tab'));
+    if (!('serviceWorker' in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'OPEN_TAB') openTab(event.data.tab);
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+  }, []);
+
   const handleLogout = async () => {
     authUserProfileRef.current = null;
     setAuthUserProfile(null);
@@ -440,6 +463,8 @@ export default function App() {
     setTuevAppointments([]);
     setTuevSlotFiles([]);
     setOzmFiles([]);
+    // Abgemeldete Geräte bekommen keine Nachrichten mehr; höchstens 3 Sekunden warten.
+    await Promise.race([disablePush().catch(() => {}), new Promise(resolve => setTimeout(resolve, 3000))]);
     try {
       await signOutFirebaseUser();
     } catch (err) {
@@ -1011,7 +1036,9 @@ export default function App() {
       recipientEmails: normalizedRecipients,
     };
     setSentEmails(prev => [normalizedEmail, ...prev]);
-    dbSaveSentEmail(normalizedEmail);
+    void dbSaveSentEmail(normalizedEmail).then(() => {
+      if (normalizedRecipients.length) return notifyPush('nachricht', normalizedRecipients);
+    });
   };
 
   const handleClearMailbox = (folder: 'sent' | 'inbox' | 'all') => {
@@ -1029,7 +1056,7 @@ export default function App() {
   // Forum handlers
   const handleAddPost = (newPost: ForumPost) => {
     setForumPosts(prev => [newPost, ...prev]);
-    dbSaveForumPost(newPost);
+    void dbSaveForumPost(newPost).then(() => notifyPush('forum'));
   };
 
   const handleEditPost = (postId: string, updated: { title: string; content: string; category: ForumPost['category'] }) => {
@@ -1197,7 +1224,7 @@ export default function App() {
   // Excursion handlers (for calendar and event planning)
   const handleAddExcursion = (newExcursion: Excursion) => {
     setExcursions(prev => [newExcursion, ...prev]);
-    dbSaveExcursion(newExcursion);
+    void dbSaveExcursion(newExcursion).then(() => notifyPush('termin'));
   };
 
   const handleRegisterAttendees = (excursionId: string, attendeeNames: string[]) => {

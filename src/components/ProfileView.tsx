@@ -39,6 +39,7 @@ import { changeCurrentUserPassword, deleteOwnAccount, requestOwnEmailChange } fr
 import { ClubLogo, MemberClubLogos } from './ClubLogo';
 import { ClubSelector } from './ClubSelector';
 import { MessengerView } from './MessengerView';
+import { PushSettings } from './PushSettings';
 import { UserAvatar } from './UserAvatar';
 import { downloadContactVCard } from '../utils/vcardExport';
 
@@ -955,6 +956,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
             </form>
           </div>
+
+          <PushSettings />
 
           {/* Delete own account (DSGVO) */}
           <div className="bg-white rounded-2xl border border-rose-200 p-6 sm:p-8 shadow-xs space-y-4">
