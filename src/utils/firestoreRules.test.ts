@@ -198,3 +198,11 @@ test('loginNames entries can carry their owner profileId, and only the owner may
     /existing\(\)\.profileId == myProfileId\(\)\s*&& 'profileId' in incoming\(\)\s*&& incoming\(\)\.profileId == myProfileId\(\)\s*&& authTokenEmailMatches\(incoming\(\)\.email\)/
   );
 });
+
+test('TÜV slot files are readable only by Praesidium, uploader and the booked club', () => {
+  const block = extractMatchBlock(rulesText, 'match /tuevSlotFiles/{fileId}');
+  assert.match(block, /allow read: if isMember\(\) && canReadTuevFile\(resource\.data\);/);
+  const chunks = extractMatchBlock(block, 'match /chunks/{chunkId}');
+  assert.match(chunks, /canReadTuevFile\(get\(/);
+  assert.doesNotMatch(block, /allow read: if isMember\(\);/);
+});

@@ -445,7 +445,8 @@ export const OzmTuevTab: React.FC<OzmTuevTabProps> = ({
     slotId: string,
     docKind: TuevSlotDocKind,
     staged: StagedSlotUpload,
-    timestampIso: string
+    timestampIso: string,
+    clubId: string
   ): { fileRecord: TuevSlotFile; meta: TuevSlotAttachmentMeta } => {
     const fileId = `tuevfile-${docKind}-${Date.now()}-${Math.random()
       .toString(36)
@@ -459,6 +460,7 @@ export const OzmTuevTab: React.FC<OzmTuevTabProps> = ({
       fileSize: staged.fileSize,
       fileType: staged.fileType,
       fileData: staged.fileData,
+      clubId,
       uploadedByUserId: currentUser.id,
       uploadedByUserName: currentUser.name,
       uploadedAt: timestampIso,
@@ -512,7 +514,8 @@ export const OzmTuevTab: React.FC<OzmTuevTabProps> = ({
         bookingTarget.slot.id,
         'brauchtumsgutachten',
         bookingGutachten,
-        nowIso
+        nowIso,
+        clubResolution.isExternalClub ? '' : clubResolution.clubId || ''
       );
       filesToPersist.push(built.fileRecord);
       gutachtenMeta = built.meta;
@@ -525,7 +528,8 @@ export const OzmTuevTab: React.FC<OzmTuevTabProps> = ({
         bookingTarget.slot.id,
         'verlaengerung',
         bookingVerlaengerung,
-        nowIso
+        nowIso,
+        clubResolution.isExternalClub ? '' : clubResolution.clubId || ''
       );
       filesToPersist.push(built.fileRecord);
       verlaengerungMeta = built.meta;
@@ -590,7 +594,8 @@ export const OzmTuevTab: React.FC<OzmTuevTabProps> = ({
         docEditTarget.slot.id,
         'brauchtumsgutachten',
         editGutachtenDraft,
-        nowIso
+        nowIso,
+        docEditTarget.slot.isExternalClub ? '' : docEditTarget.slot.bookedClubId || ''
       );
       filesToPersist.push(built.fileRecord);
       nextGutachten = built.meta;
@@ -605,7 +610,8 @@ export const OzmTuevTab: React.FC<OzmTuevTabProps> = ({
         docEditTarget.slot.id,
         'verlaengerung',
         editVerlaengerungDraft,
-        nowIso
+        nowIso,
+        docEditTarget.slot.isExternalClub ? '' : docEditTarget.slot.bookedClubId || ''
       );
       filesToPersist.push(built.fileRecord);
       nextVerlaengerung = built.meta;

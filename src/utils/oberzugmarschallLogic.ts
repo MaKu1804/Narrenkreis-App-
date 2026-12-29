@@ -69,6 +69,8 @@ export interface TuevSlotFile {
   fileType: string;
   fileData: string;
   chunkCount?: number;
+  /** Gebuchter Verein; steuert, wer die Datei lesen darf (leer bei externen Vereinen). */
+  clubId?: string;
   uploadedByUserId: string;
   uploadedByUserName: string;
   uploadedAt: string;
