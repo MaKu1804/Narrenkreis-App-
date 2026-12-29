@@ -40,38 +40,39 @@ const reply = (status, data) =>
 const decodePart = (part) => JSON.parse(new TextDecoder().decode(unb64u(part)));
 
 // Prüft das Anmelde-Token von Firebase und ob es zu einem Mitgliedsprofil gehört.
+// Gibt bei Ablehnung einen kurzen Grund zurück (ohne persönliche Daten), damit Fehler auffindbar sind.
 async function authenticate(request) {
   const token = (request.headers.get('Authorization') || '').replace(/^Bearer /, '');
   const [head, body, signature] = token.split('.');
-  if (!signature) return null;
+  if (!signature) return { reason: 'kein-token' };
   let header;
   let claims;
   try {
     header = decodePart(head);
     claims = decodePart(body);
   } catch {
-    return null;
+    return { reason: 'token-unlesbar' };
   }
   const now = Math.floor(Date.now() / 1000);
-  if (header.alg !== 'RS256' || claims.aud !== PROJECT || claims.iss !== `https://securetoken.google.com/${PROJECT}`) return null;
-  if (!claims.sub || claims.exp <= now) return null;
+  if (header.alg !== 'RS256' || claims.aud !== PROJECT || claims.iss !== `https://securetoken.google.com/${PROJECT}`) return { reason: 'token-fremd' };
+  if (!claims.sub || claims.exp <= now) return { reason: 'token-abgelaufen' };
 
   const { keys } = await (await fetch(JWKS_URL, { cf: { cacheTtl: 3600, cacheEverything: true } })).json();
   const jwk = keys.find((k) => k.kid === header.kid);
-  if (!jwk) return null;
+  if (!jwk) return { reason: 'schluessel-fehlt' };
   const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
   const valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, unb64u(signature), new TextEncoder().encode(`${head}.${body}`));
-  if (!valid) return null;
+  if (!valid) return { reason: 'signatur' };
 
   // Die Firestore-Regeln erlauben nur das Lesen der eigenen Zuordnung.
   const res = await fetch(
     `https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/${DATABASE}/documents/members/${encodeURIComponent(claims.sub)}`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
-  if (!res.ok) return null;
+  if (!res.ok) return { reason: `profil-${res.status}` };
   const profileId = (await res.json()).fields?.profileId?.stringValue;
-  if (!profileId) return null;
-  return { uid: claims.sub, profileId, email: String(claims.email || '').toLowerCase() };
+  if (!profileId) return { reason: 'profil-leer' };
+  return { user: { uid: claims.sub, profileId, email: String(claims.email || '').toLowerCase() } };
 }
 
 async function vapidKeys(env) {
@@ -130,33 +131,42 @@ async function notify(env, user, input) {
   return reply(200, { sent, cursor: page.list_complete ? null : page.cursor });
 }
 
+async function handle(request, env) {
+  const { pathname } = new URL(request.url);
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+  if (request.method === 'GET' && pathname === '/vapid') return reply(200, { publicKey: (await vapidKeys(env)).publicKey });
+  if (request.method !== 'POST') return reply(404, { error: 'Nicht gefunden' });
+
+  const { user, reason } = await authenticate(request);
+  if (!user) return reply(401, { error: reason });
+  const input = await request.json().catch(() => null);
+  if (!input) return reply(400, { error: 'Ungültige Anfrage' });
+
+  if (pathname === '/subscribe') {
+    const { endpoint, keys } = input.subscription || {};
+    if (!isPushEndpoint(endpoint) || !keys?.p256dh || !keys?.auth) return reply(400, { error: 'Ungültiges Gerät' });
+    const metadata = { ...user, endpoint, keys: { p256dh: String(keys.p256dh), auth: String(keys.auth) } };
+    if (JSON.stringify(metadata).length > 1024) return reply(400, { error: 'Ungültiges Gerät' });
+    await env.PUSH.put(await deviceKey(endpoint), '', { metadata });
+    return reply(200, { ok: true });
+  }
+  if (pathname === '/unsubscribe') {
+    const key = await deviceKey(String(input.endpoint || ''));
+    const { metadata } = await env.PUSH.getWithMetadata(key);
+    if (metadata?.uid === user.uid) await env.PUSH.delete(key);
+    return reply(200, { ok: true });
+  }
+  if (pathname === '/notify') return notify(env, user, input);
+  return reply(404, { error: 'Nicht gefunden' });
+}
+
 export default {
   async fetch(request, env) {
-    const { pathname } = new URL(request.url);
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-    if (request.method === 'GET' && pathname === '/vapid') return reply(200, { publicKey: (await vapidKeys(env)).publicKey });
-    if (request.method !== 'POST') return reply(404, { error: 'Nicht gefunden' });
-
-    const user = await authenticate(request);
-    if (!user) return reply(401, { error: 'Nicht angemeldet' });
-    const input = await request.json().catch(() => null);
-    if (!input) return reply(400, { error: 'Ungültige Anfrage' });
-
-    if (pathname === '/subscribe') {
-      const { endpoint, keys } = input.subscription || {};
-      if (!isPushEndpoint(endpoint) || !keys?.p256dh || !keys?.auth) return reply(400, { error: 'Ungültiges Gerät' });
-      const metadata = { ...user, endpoint, keys: { p256dh: String(keys.p256dh), auth: String(keys.auth) } };
-      if (JSON.stringify(metadata).length > 1024) return reply(400, { error: 'Ungültiges Gerät' });
-      await env.PUSH.put(await deviceKey(endpoint), '', { metadata });
-      return reply(200, { ok: true });
+    try {
+      return await handle(request, env);
+    } catch (err) {
+      // Mit CORS-Kopf antworten, sonst sieht die App den Fehler nicht.
+      return reply(500, { error: String(err?.message || err).slice(0, 120) });
     }
-    if (pathname === '/unsubscribe') {
-      const key = await deviceKey(String(input.endpoint || ''));
-      const { metadata } = await env.PUSH.getWithMetadata(key);
-      if (metadata?.uid === user.uid) await env.PUSH.delete(key);
-      return reply(200, { ok: true });
-    }
-    if (pathname === '/notify') return notify(env, user, input);
-    return reply(404, { error: 'Nicht gefunden' });
   },
 };

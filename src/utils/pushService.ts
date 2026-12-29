@@ -50,8 +50,9 @@ export async function enablePush(): Promise<void> {
     (await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decodeKey(publicKey) }));
   const res = await post('/subscribe', { subscription: subscription.toJSON() });
   if (!res.ok) {
+    const detail = await res.json().then((d: { error?: string }) => d.error).catch(() => undefined);
     await subscription.unsubscribe();
-    throw new Error('Das Gerät konnte nicht angemeldet werden.');
+    throw new Error(`Das Gerät konnte nicht angemeldet werden. (${res.status}${detail ? `: ${detail}` : ''})`);
   }
 }
 
