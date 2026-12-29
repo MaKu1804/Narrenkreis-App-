@@ -267,6 +267,7 @@ export async function syncAllFromFirestore(options?: {
   isPraesidium?: boolean;
   profileId?: string;
   userEmail?: string;
+  clubId?: string;
 }): Promise<{
   users: UserProfile[];
   clubs: Club[];
@@ -315,7 +316,13 @@ export async function syncAllFromFirestore(options?: {
       getDocs(collection(db, 'ozmForumPosts')),
       getDocs(collection(db, 'wurfmaterialCatalogs')),
       getDocs(collection(db, 'tuevAppointments')),
-      getDocs(collection(db, 'tuevSlotFiles')),
+      Promise.all(
+        tuevSlotFileSources({
+          isPraesidium: Boolean(options?.isPraesidium),
+          profileId: options?.profileId || '',
+          clubId: options?.clubId,
+        }).map(source => getDocs(source).catch(() => null))
+      ),
       getDocs(collection(db, 'ozmFiles')),
     ]);
 
@@ -372,7 +379,10 @@ export async function syncAllFromFirestore(options?: {
     tuevAppointments.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
     const tuevSlotFiles: TuevSlotFile[] = [];
-    tuevFileSnap.forEach(d => tuevSlotFiles.push(d.data() as TuevSlotFile));
+    tuevFileSnap.forEach(snap => snap?.forEach(d => {
+      const file = d.data() as TuevSlotFile;
+      if (!tuevSlotFiles.some(f => f.id === file.id)) tuevSlotFiles.push(file);
+    }));
 
     const ozmFiles: OberzugmarschallFile[] = [];
     ozmFileSnap.forEach(d => ozmFiles.push(d.data() as OberzugmarschallFile));
@@ -629,16 +639,33 @@ export function subscribeToTuevAppointments(onUpdate: (appointments: TuevAppoint
   });
 }
 
-export function subscribeToTuevSlotFiles(onUpdate: (files: TuevSlotFile[]) => void) {
-  return onSnapshot(collection(db, 'tuevSlotFiles'), (snapshot) => {
-    const list: TuevSlotFile[] = [];
-    snapshot.forEach(docSnap => {
-      list.push(docSnap.data() as TuevSlotFile);
-    });
-    onUpdate(list);
-  }, (err) => {
-    handleFirestoreError(err, OperationType.GET, 'tuevSlotFiles');
-  });
+/** Wer nicht im Präsidium ist, darf laut Regeln nur eigene Uploads und die seines Vereins abfragen. */
+export interface TuevFileScope {
+  isPraesidium: boolean;
+  profileId: string;
+  clubId?: string;
+}
+
+function tuevSlotFileSources(scope: TuevFileScope) {
+  const all = collection(db, 'tuevSlotFiles');
+  if (scope.isPraesidium) return [all];
+  const sources = [query(all, where('uploadedByUserId', '==', scope.profileId))];
+  if (scope.clubId) sources.push(query(all, where('clubId', '==', scope.clubId)));
+  return sources;
+}
+
+export function subscribeToTuevSlotFiles(onUpdate: (files: TuevSlotFile[]) => void, scope: TuevFileScope) {
+  const sources = tuevSlotFileSources(scope);
+  const results: TuevSlotFile[][] = sources.map(() => []);
+  const unsubscribes = sources.map((source, index) =>
+    onSnapshot(source, (snapshot) => {
+      results[index] = snapshot.docs.map(d => d.data() as TuevSlotFile);
+      onUpdate([...new Map(results.flat().map(file => [file.id, file])).values()]);
+    }, (err) => {
+      handleFirestoreError(err, OperationType.GET, 'tuevSlotFiles');
+    })
+  );
+  return () => unsubscribes.forEach(unsubscribe => unsubscribe());
 }
 
 export function subscribeToOzmFiles(onUpdate: (files: OberzugmarschallFile[]) => void) {

@@ -454,6 +454,13 @@ service cloud.firestore {
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
+    function canReadTuevFile(file) {
+      return isPraesidium()
+        || file.uploadedByUserId == myProfileId()
+        || (file.clubId != ''
+          && file.clubId == get(/databases/$(database)/documents/users/$(myProfileId())).data.clubId);
+    }
+
     function isValidTuevSlotFile(data) {
       return data.keys().hasAll([
           'id', 'appointmentId', 'slotId', 'docKind', 'fileName', 'fileSize',
@@ -461,8 +468,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'appointmentId', 'slotId', 'docKind', 'fileName', 'fileSize',
-          'fileType', 'fileData', 'chunkCount', 'uploadedByUserId', 'uploadedByUserName', 'uploadedAt'
+          'fileType', 'fileData', 'chunkCount', 'clubId', 'uploadedByUserId', 'uploadedByUserName', 'uploadedAt'
         ])
+        && (!('clubId' in data) || (data.clubId is string && data.clubId.size() <= 128))
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128
         && data.appointmentId is string && data.appointmentId.size() > 0 && data.appointmentId.size() <= 128
         && data.slotId is string && data.slotId.size() > 0 && data.slotId.size() <= 128
@@ -975,7 +983,8 @@ service cloud.firestore {
 
     // TÜV slot attachment files + chunks (uploader or Präsidium for write/delete)
     match /tuevSlotFiles/{fileId} {
-      allow read: if isMember();
+      // Gutachten sieht nur das Präsidium, wer es hochgeladen hat und der gebuchte Verein
+      allow read: if isMember() && canReadTuevFile(resource.data);
       allow create: if isMember()
         && isValidId(fileId)
         && noPasswordField(incoming())
@@ -992,7 +1001,8 @@ service cloud.firestore {
         && (isPraesidium() || (isMember() && existing().uploadedByUserId == myProfileId()));
 
       match /chunks/{chunkId} {
-        allow read: if isMember();
+        allow read: if isMember()
+          && canReadTuevFile(get(/databases/$(database)/documents/tuevSlotFiles/$(fileId)).data);
         allow create, update: if isValidId(chunkId)
           && noPasswordField(incoming())
           && isValidFileChunk(incoming())

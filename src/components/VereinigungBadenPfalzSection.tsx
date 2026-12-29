@@ -135,7 +135,9 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
   onCloseCreate,
 }) => {
   const isPraesidium = isPraesidiumMember(currentUser);
+  // Register und Empfänger: Präsidium und Vereinigung. News schreiben: nur die Vertretung der Vereinigung.
   const canManageNews = canManageVereinigungNews(currentUser);
+  const canWriteNews = isVereinigungNewsManager(currentUser);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'Alle' | AenderungStatus>('Alle');
@@ -315,14 +317,14 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
   };
 
   const openModalForCreateNews = () => {
-    if (!canManageNews) return;
+    if (!canWriteNews) return;
     setEditingEntry(null);
     resetNewsModalFields();
     onOpenCreate();
   };
 
   const openModalForEditNews = (entry: VereinigungEntry) => {
-    if (!canManageNews) return;
+    if (!canWriteNews) return;
     setEditingEntry(entry);
     setFormTitle(entry.title);
     setFormDate(entry.date);
@@ -399,7 +401,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
 
   const handleSubmitNewsForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canManageNews || isSavingNews) return;
+    if (!canWriteNews || isSavingNews) return;
 
     const title = formTitle.trim().slice(0, 200);
     const content = formContent.trim().slice(0, 5000);
@@ -679,7 +681,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
           </div>
         </div>
 
-        {activeSubTab === 'news' && canManageNews && (
+        {activeSubTab === 'news' && canWriteNews && (
           <button
             type="button"
             onClick={openModalForCreateNews}
@@ -1205,7 +1207,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
             <div className="space-y-1">
               <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
                 {activeSubTab === 'news'
-                  ? canManageNews
+                  ? canWriteNews
                     ? 'Noch keine Verbands-News eingetragen'
                     : 'Bereich für Präsidium & Vereinigungs-Vertretung'
                   : canManageNews
@@ -1214,7 +1216,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
               </h4>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
                 {activeSubTab === 'news'
-                  ? canManageNews
+                  ? canWriteNews
                     ? 'Hier erscheinen aktuelle Rundschreiben, News und angehängte Dokumente der Vereinigung Badisch-Pfälzischer Karnevalvereine e.V.'
                     : 'Verbands-Einträge und -Einstellungen sind für das Präsidium und die Vereinigungs-Vertretungen reserviert. Über den Reiter „Änderungsmitteilung“ kannst du Ämterwechsel direkt per E-Mail melden.'
                   : canManageNews
@@ -1222,7 +1224,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
                     : 'Nutze das Formular oben, um Neubesetzungen von Vereinsämtern per E-Mail an die Beauftragten der Vereinigung zu senden.'}
               </p>
             </div>
-            {activeSubTab === 'news' && canManageNews && (
+            {activeSubTab === 'news' && canWriteNews && (
               <button
                 type="button"
                 onClick={openModalForCreateNews}
@@ -1254,7 +1256,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
 
             const canEditOrDeleteThisEntry =
               entry.type === 'news'
-                ? canManageNews
+                ? canWriteNews
                 : isPraesidium || entry.authorId === currentUser.id;
 
             return (
@@ -1323,7 +1325,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
                       </select>
                     )}
 
-                    {entry.type === 'news' && canManageNews && (
+                    {entry.type === 'news' && canWriteNews && (
                       <button
                         type="button"
                         onClick={() => openModalForEditNews(entry)}
@@ -1588,7 +1590,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
                       </p>
                     )}
 
-                    {canManageNews && (
+                    {(entry.type === 'news' ? canWriteNews : canManageNews) && (
                       <div className="flex items-center gap-2">
                         <input
                           type="text"
@@ -1632,7 +1634,7 @@ export const VereinigungBadenPfalzSection: React.FC<VereinigungBadenPfalzSection
       )}
 
       {/* Modal: Create / Edit News (Only for Vereinigung Managers & Präsidium) */}
-      {isCreateOpen && canManageNews && (
+      {isCreateOpen && canWriteNews && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200"
           role="dialog"

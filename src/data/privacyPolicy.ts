@@ -96,7 +96,10 @@ export const PRIVACY_POLICY_SECTIONS: PrivacySection[] = [
     blocks: [
       {
         paragraphs: [
-          'Wenn Sie Beiträge, Kommentare, Umfragen, Termine, Ausflüge, Protokolle oder Dateien einstellen oder sich zu Ausflügen und TÜV-Terminen anmelden, speichern wir diese Inhalte zusammen mit Ihrem Namen und dem Zeitpunkt. Sie sind für die angemeldeten Mitglieder sichtbar; einzelne Bereiche (z. B. Vereinigung Baden-Pfalz, Präsidium) sehen nur die jeweils berechtigten Personen.',
+          'Wenn Sie Beiträge, Kommentare, Umfragen, Termine, Ausflüge, Protokolle oder Dateien einstellen oder sich zu Ausflügen und TÜV-Terminen anmelden, speichern wir diese Inhalte zusammen mit Ihrem Namen und dem Zeitpunkt. Sie sind für die angemeldeten Mitglieder sichtbar; einzelne Bereiche (z. B. Präsidium) sehen nur die jeweils berechtigten Personen.',
+          'Vereinigung Baden-Pfalz: Die News sind für alle angemeldeten Mitglieder sichtbar. Das Register der Änderungsmitteilungen sehen nur das Präsidium und die Vertretung der Vereinigung.',
+          'Amtswechsel: Mit dem Änderungsformular werden Verein, Amt, Name des neuen und ggf. des bisherigen Amtsinhabers, die angegebenen Kontaktdaten und Hinweise sowie Ihr Name und Ihre E-Mail-Adresse per E-Mail an die hinterlegten Empfänger bei der Vereinigung Badisch-Pfälzischer Karnevalvereine gesendet. Bitte geben Sie Daten anderer Personen nur an, wenn diese davon wissen.',
+          'TÜV-Termine: Hochgeladene Brauchtumsgutachten und Verlängerungen können nur das Präsidium, die hochladende Person und die Mitglieder des gebuchten Vereins öffnen.',
           'Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO.',
         ],
       },

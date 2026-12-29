@@ -22,6 +22,7 @@ import {
   VEREINIGUNG_LOGO_URL,
   isPraesidiumMember,
   canManageVereinigungNews,
+  isVereinigungNewsManager,
   clearMailboxForUser,
   deleteSingleEmail
 } from './utils/clubLogic';
@@ -583,6 +584,7 @@ export default function App() {
         isPraesidium,
         profileId: currentUser.id,
         userEmail: currentUser.email,
+        clubId: currentUser.clubId,
       });
       if (fresh.users.length > 0) {
         setUsers(sanitizeUsersForClient(fresh.users));
@@ -644,7 +646,7 @@ export default function App() {
     } finally {
       setIsSyncing(false);
     }
-  }, [authenticatedMemberUid, isPraesidium, canManageVereinigung, currentUser.id, currentUser.email]);
+  }, [authenticatedMemberUid, isPraesidium, canManageVereinigung, currentUser.id, currentUser.email, currentUser.clubId]);
 
   // Firestore Cloud Database Realtime Sync & Initialization (nur für angemeldete Mitglieder)
   useEffect(() => {
@@ -728,7 +730,7 @@ export default function App() {
             : item;
         });
       });
-    });
+    }, { isPraesidium, profileId: currentUser.id, clubId: currentUser.clubId });
     const unsubOzmFiles = subscribeToOzmFiles((freshFiles) => {
       setOzmFiles(prev => {
         const prevById = new Map(prev.map(f => [f.id, f]));
@@ -756,7 +758,7 @@ export default function App() {
       unsubTuevSlotFiles();
       unsubOzmFiles();
     };
-  }, [authenticatedMemberUid, isPraesidium, canManageVereinigung, currentUser.id, currentUser.email]);
+  }, [authenticatedMemberUid, isPraesidium, canManageVereinigung, currentUser.id, currentUser.email, currentUser.clubId]);
 
   // Einmalige Bereinigung: Entfernt veraltete Beispieldaten sowie alte unsichere Auth-Speicherwerte aus localStorage
   useEffect(() => {
@@ -1290,6 +1292,7 @@ export default function App() {
   // Vereinigung Baden Pfalz handlers (Präsidium & Vereinigung roles only)
   const handleSaveVereinigungEntry = async (entry: VereinigungEntry): Promise<void> => {
     if (!canManageVereinigungNews(currentUser)) return;
+    if (entry.type === 'news' && !isVereinigungNewsManager(currentUser)) return;
     const existing = vereinigungEntries.find(e => e.id === entry.id);
     if (entry.type !== 'news' && existing && !isPraesidium && existing.authorId !== currentUser.id) {
       return;
@@ -1313,6 +1316,7 @@ export default function App() {
     if (!canManageVereinigungNews(currentUser)) return;
     const target = vereinigungEntries.find(e => e.id === entryId);
     if (!target) return;
+    if (target.type === 'news' && !isVereinigungNewsManager(currentUser)) return;
 
     if (target.type !== 'news' && !isPraesidium && target.authorId !== currentUser.id) {
       return;
@@ -1324,6 +1328,7 @@ export default function App() {
 
   const handleAddVereinigungComment = (entryId: string, content: string) => {
     if (!canManageVereinigungNews(currentUser)) return;
+    if (vereinigungEntries.find(e => e.id === entryId)?.type === 'news' && !isVereinigungNewsManager(currentUser)) return;
     const trimmed = content.trim().slice(0, 2000);
     if (!trimmed) return;
     const nowIso = new Date().toISOString();
