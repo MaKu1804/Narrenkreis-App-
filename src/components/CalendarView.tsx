@@ -33,6 +33,7 @@ import {
 } from '../utils/clubLogic';
 import { ClubLogo, VereinigungBadgeLogo } from './ClubLogo';
 import { CalendarExportActions } from './CalendarExportActions';
+import { EventAttachmentEditor, EventAttachmentList, AttachmentDraft } from './EventAttachments';
 import { downloadAllEventsAsIcs, getGoogleCalendarUrl } from '../utils/calendarExport';
 
 interface CalendarViewProps {
@@ -41,8 +42,8 @@ interface CalendarViewProps {
   currentUser: UserProfile;
   onSelectExcursion?: (excursionId: string) => void;
   onOpenCreateExcursion?: (defaultDate?: string) => void;
-  onAddExcursion?: (newExcursion: Excursion) => void;
-  onEditExcursion?: (excursionId: string, updated: Partial<Excursion>) => void;
+  onAddExcursion?: (newExcursion: Excursion, attachments?: AttachmentDraft[]) => void;
+  onEditExcursion?: (excursionId: string, updated: Partial<Excursion>, attachments?: AttachmentDraft[]) => void;
   onDeleteExcursion?: (excursionId: string) => void;
   onRegisterAttendees?: (excursionId: string, attendeeNames: string[]) => void;
   onCancelRegistration?: (excursionId: string, registrationId: string) => void;
@@ -110,6 +111,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [newLocationName, setNewLocationName] = useState('');
   const [newMeetingPointDetails, setNewMeetingPointDetails] = useState('');
   const [newComment, setNewComment] = useState('');
+  const [newAttachments, setNewAttachments] = useState<AttachmentDraft[]>([]);
 
   // Edit form state
   const [editOrganizerScope, setEditOrganizerScope] = useState<'club' | 'vereinigung'>('club');
@@ -122,6 +124,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [editMeetingPointDetails, setEditMeetingPointDetails] = useState('');
   const [editMaxParticipants, setEditMaxParticipants] = useState(50);
   const [editComment, setEditComment] = useState('');
+  const [editAttachments, setEditAttachments] = useState<AttachmentDraft[]>([]);
 
   // Update initial create date if prop changes
   useEffect(() => {
@@ -142,6 +145,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setEditMeetingPointDetails(exc.meetingPointDetails || '');
     setEditMaxParticipants(exc.maxParticipants || 50);
     setEditComment(exc.comment || '');
+    setEditAttachments(exc.attachments || []);
   };
 
   const handleSaveEdit = (e: React.FormEvent) => {
@@ -167,7 +171,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         maxParticipants: Number(editMaxParticipants) || 50,
         comment: editComment.trim(),
         organizerClubId: updatedClubId
-      });
+      }, editAttachments);
     }
 
     setEditingExcursion(null);
@@ -226,7 +230,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     };
 
     if (onAddExcursion) {
-      onAddExcursion(newExcursion);
+      onAddExcursion(newExcursion, newAttachments);
+      setNewAttachments([]);
     }
 
     // Switch calendar view to created event's month
@@ -633,6 +638,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               {exc.comment}
             </p>
           </div>
+        )}
+
+        {exc.attachments && exc.attachments.length > 0 && (
+          <EventAttachmentList attachments={exc.attachments} />
         )}
 
         {/* 6. Optional: Angemeldete Teilnehmer */}
@@ -1277,6 +1286,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 />
               </div>
 
+              <EventAttachmentEditor value={newAttachments} onChange={setNewAttachments} />
+
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
@@ -1464,6 +1475,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-500 text-slate-900 leading-relaxed"
                 />
               </div>
+
+              <EventAttachmentEditor value={editAttachments} onChange={setEditAttachments} />
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button

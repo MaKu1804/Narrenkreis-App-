@@ -1,7 +1,7 @@
 export const MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 export const FILE_CHUNK_CHAR_LIMIT = 700_000; // <= 700 KB per chunk document
 
-export type StoredFileParentCollection = 'protocols' | 'vereinigungEntries';
+export type StoredFileParentCollection = 'protocols' | 'vereinigungEntries' | 'excursions';
 
 export interface StoredFileMetadata {
   id: string;

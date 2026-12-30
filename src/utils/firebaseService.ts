@@ -1400,6 +1400,11 @@ export async function dbSaveExcursion(exc: Excursion): Promise<void> {
   }
 }
 
+/** Wie dbSaveExcursion, meldet aber Fehler (z.B. beim Speichern von Anhängen). */
+export async function dbSaveExcursionStrict(exc: Excursion): Promise<void> {
+  await setDoc(doc(db, 'excursions', exc.id), sanitizeForFirestore(exc), { merge: true });
+}
+
 export async function dbDeleteExcursion(excId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'excursions', excId));

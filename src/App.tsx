@@ -1,4 +1,5 @@
 import React, { Suspense, useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import type { AttachmentDraft } from './components/EventAttachments';
 import { onAuthStateChanged } from 'firebase/auth';
 import { useAppNotifications } from './utils/notifications';
 import { 
@@ -13,6 +14,7 @@ import {
   UserProfile, 
   ForumPost, 
   Excursion,
+  ExcursionAttachment,
   SentEmail,
   MeetingProtocol,
   PraesidiumRole,
@@ -125,6 +127,9 @@ import {
   dbSaveForumPost,
   dbDeleteForumPost,
   dbSaveExcursion,
+  dbSaveStoredFile,
+  dbDeleteStoredFile,
+  dbSaveExcursionStrict,
   dbDeleteExcursion,
   dbSaveSentEmail,
   dbDeleteSentEmail,
@@ -1211,9 +1216,60 @@ export default function App() {
   };
 
   // Excursion handlers (for calendar and event planning)
-  const handleAddExcursion = (newExcursion: Excursion) => {
+  /**
+   * Speichert einen Termin samt Anhängen. Reihenfolge ist wichtig: Die Regeln erlauben
+   * Dateien nur zu einem Termin, den es schon gibt.
+   */
+  const saveExcursionWithFiles = async (
+    target: Excursion,
+    previous: ExcursionAttachment[],
+    drafts: AttachmentDraft[]
+  ) => {
+    const apply = (exc: Excursion) => setExcursions(prev => prev.map(e => (e.id === exc.id ? exc : e)));
+    const toMeta = ({ dataUrl: _dataUrl, label, ...rest }: AttachmentDraft): ExcursionAttachment => ({
+      ...rest,
+      label: label.trim(),
+    });
+    const kept = drafts.filter(d => !d.dataUrl).map(toMeta);
+    const added = drafts.filter(d => d.dataUrl);
+    const base: Excursion = previous.length > 0 ? { ...target, attachments: kept } : target;
+    try {
+      await dbSaveExcursionStrict(base);
+      const uploaded: ExcursionAttachment[] = [];
+      for (const draft of added) {
+        await dbSaveStoredFile({
+          fileId: draft.fileId,
+          parentCollection: 'excursions',
+          parentId: target.id,
+          fileName: draft.fileName,
+          fileType: draft.fileType,
+          fileSize: draft.fileSize,
+          dataUrl: draft.dataUrl as string,
+          ownerUserId: currentUser.id,
+        });
+        uploaded.push(toMeta(draft));
+      }
+      if (uploaded.length > 0) {
+        const complete = { ...base, attachments: [...kept, ...uploaded] };
+        await dbSaveExcursionStrict(complete);
+        apply(complete);
+      } else {
+        apply(base);
+      }
+      const keptIds = new Set(kept.map(k => k.fileId));
+      await Promise.all(previous.filter(p => !keptIds.has(p.fileId)).map(p => dbDeleteStoredFile(p.fileId)));
+    } catch (err) {
+      console.error('[Termin speichern]:', err);
+      window.alert('Die Dateien zum Termin konnten nicht gespeichert werden. Bitte öffne den Termin und versuche es erneut.');
+    }
+  };
+
+  const handleAddExcursion = (newExcursion: Excursion, drafts: AttachmentDraft[] = []) => {
     setExcursions(prev => [newExcursion, ...prev]);
-    void dbSaveExcursion(newExcursion).then(() => notifyPush('termin'));
+    const saved = drafts.length > 0
+      ? saveExcursionWithFiles(newExcursion, [], drafts)
+      : dbSaveExcursion(newExcursion);
+    void saved.then(() => notifyPush('termin'));
   };
 
   const handleRegisterAttendees = (excursionId: string, attendeeNames: string[]) => {
@@ -1260,7 +1316,15 @@ export default function App() {
     });
   };
 
-  const handleEditExcursion = (excursionId: string, updated: Partial<Excursion>) => {
+  const handleEditExcursion = (excursionId: string, updated: Partial<Excursion>, drafts?: AttachmentDraft[]) => {
+    const current = excursions.find(exc => exc.id === excursionId);
+    const previous = current?.attachments || [];
+    if (current && drafts && (drafts.length > 0 || previous.length > 0)) {
+      const target = { ...current, ...updated };
+      setExcursions(prev => prev.map(exc => (exc.id === excursionId ? target : exc)));
+      void saveExcursionWithFiles(target, previous, drafts);
+      return;
+    }
     setExcursions(prev => {
       const next = prev.map(exc => exc.id === excursionId ? { ...exc, ...updated } : exc);
       const target = next.find(e => e.id === excursionId);
@@ -1270,8 +1334,10 @@ export default function App() {
   };
 
   const handleDeleteExcursion = (excursionId: string) => {
+    const files = excursions.find(exc => exc.id === excursionId)?.attachments || [];
     setExcursions(prev => prev.filter(exc => exc.id !== excursionId));
-    dbDeleteExcursion(excursionId);
+    // Erst die Dateien löschen: Dafür muss der Termin noch existieren.
+    void Promise.all(files.map(f => dbDeleteStoredFile(f.fileId))).then(() => dbDeleteExcursion(excursionId));
   };
 
   const handleAddProtocol = async (protocol: MeetingProtocol): Promise<void> => {

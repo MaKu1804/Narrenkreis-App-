@@ -206,3 +206,12 @@ test('TÜV slot files are readable only by Praesidium, uploader and the booked c
   assert.match(chunks, /canReadTuevFile\(get\(/);
   assert.doesNotMatch(block, /allow read: if isMember\(\);/);
 });
+
+test('event attachments: stored files only for organizer or Praesidium, list is capped', () => {
+  assert.match(rulesText, /parentCollection == 'excursions'/);
+  assert.match(rulesText, /data\.attachments\.size\(\) <= 10/);
+});
+
+test('event attachments: file metadata accepts the excursions parent', () => {
+  assert.match(rulesText, /data\.parentCollection in \['protocols', 'vereinigungEntries', 'excursions'\]/);
+});
