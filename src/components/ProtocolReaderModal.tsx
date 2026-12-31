@@ -423,7 +423,7 @@ export const ProtocolReaderModal: React.FC<ProtocolReaderModalProps> = ({
             <div className="h-full min-h-[50vh] flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
               <Loader2 className="w-8 h-8 animate-spin text-red-700 dark:text-red-400" />
               <p className="text-sm font-medium">
-                Protokoll wird zum Lesen aufbereitet…
+                Dokument wird zum Lesen aufbereitet…
               </p>
             </div>
           ) : loadError || kind === 'legacy-doc' || kind === 'unsupported' ? (

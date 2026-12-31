@@ -191,6 +191,15 @@ export const EXCURSION_CATEGORIES = [
 
 export type ExcursionCategory = typeof EXCURSION_CATEGORIES[number];
 
+export interface ExcursionAttachment {
+  fileId: string;
+  /** Selbst vergebene Beschriftung, z.B. „Einladung“. */
+  label: string;
+  fileName: string;
+  fileSize: number;
+  fileType: string;
+}
+
 export interface Excursion {
   id: string;
   title: string;
@@ -210,6 +219,7 @@ export interface Excursion {
   organizerClubId: string;
   maxParticipants: number;
   registrations: ExcursionRegistration[];
+  attachments?: ExcursionAttachment[];
 }
 
 export interface MeetingProtocol {

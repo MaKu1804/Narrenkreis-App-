@@ -211,7 +211,7 @@ service cloud.firestore {
           'fileSize', 'chunkCount', 'ownerUserId', 'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128
-        && data.parentCollection in ['protocols', 'vereinigungEntries']
+        && data.parentCollection in ['protocols', 'vereinigungEntries', 'excursions']
         && data.parentId is string && data.parentId.size() > 0 && data.parentId.size() <= 128
         && data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 260
         && data.fileType is string && data.fileType.size() <= 180
@@ -232,6 +232,14 @@ service cloud.firestore {
             && (
               isPraesidium()
               || get(/databases/$(database)/documents/protocols/$(parentId)).data.uploadedByUserId == myProfileId()
+            )
+          )
+          || (
+            parentCollection == 'excursions'
+            && exists(/databases/$(database)/documents/excursions/$(parentId))
+            && (
+              isPraesidium()
+              || get(/databases/$(database)/documents/excursions/$(parentId)).data.organizerId == myProfileId()
             )
           )
           || (
@@ -299,8 +307,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'title', 'date', 'time', 'endTime', 'locationName', 'meetingPointDetails',
           'coordinates', 'category', 'comment', 'organizerId', 'organizerName',
-          'organizerClubId', 'maxParticipants', 'registrations'
+          'organizerClubId', 'maxParticipants', 'registrations', 'attachments'
         ])
+        && (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 10))
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128
         && data.title is string && data.title.size() > 0 && data.title.size() <= 200
         && data.date is string && data.date.size() > 0 && data.date.size() <= 32
