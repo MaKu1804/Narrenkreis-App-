@@ -7,17 +7,43 @@ const STATIC_ASSETS = [
   '/apple-touch-icon.png',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
+  '/pwa-maskable-512x512.png',
   '/assets/narrenkreis_logo.png',
   '/assets/narrenkreis_wappen_wasserzeichen.png',
   '/assets/vereinigung_baden_pfalz_logo.jpg'
 ];
 
+function isCacheableAssetResponse(url, response) {
+  if (!response || response.status !== 200 || response.type !== 'basic' || response.redirected) {
+    return false;
+  }
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (url.pathname === '/manifest.json') {
+    return contentType.includes('json');
+  }
+  if (/\.(png|jpe?g|svg|ico|webp)$/i.test(url.pathname)) {
+    return contentType.includes('image') || contentType.includes('icon');
+  }
+  return !contentType.includes('text/html');
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS).catch((err) => {
-        console.warn('[SW] Cache prefill notice:', err);
-      });
+      return Promise.all(
+        STATIC_ASSETS.map((assetUrl) =>
+          fetch(assetUrl, { credentials: 'include', cache: 'no-cache' })
+            .then((response) => {
+              const url = new URL(assetUrl, self.location.origin);
+              if (isCacheableAssetResponse(url, response)) {
+                return cache.put(assetUrl, response);
+              }
+            })
+            .catch((err) => {
+              console.warn('[SW] Cache prefill notice:', assetUrl, err);
+            })
+        )
+      );
     })
   );
   self.skipWaiting();
@@ -64,11 +90,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // For static assets (JS, CSS, images): Network-First with cache fallback
+  // For static assets (JS, CSS, images, manifest): Network-First with cache fallback
   event.respondWith(
     fetch(event.request)
       .then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+        if (isCacheableAssetResponse(url, networkResponse)) {
           const responseToCache = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => {
             cache.put(event.request, responseToCache);

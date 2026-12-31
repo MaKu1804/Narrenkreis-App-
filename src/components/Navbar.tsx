@@ -488,7 +488,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     {/* Mobile (< 768px): Sticky 2x4 Tile Navigation — all sections visible simultaneously without horizontal scrolling */}
     <nav
       aria-label="Hauptnavigation Mobil"
-      className="sticky top-0 z-50 md:hidden bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-sm px-2 py-1.5 transition-colors"
+      className="sticky top-0 z-40 md:hidden bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-sm px-2 py-1.5 transition-colors"
     >
       <div className="grid grid-cols-4 gap-1">
         {/* Row 1: Forum, Kalender, Vereine, Protokolle */}

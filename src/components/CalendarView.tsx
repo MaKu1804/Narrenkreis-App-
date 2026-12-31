@@ -133,6 +133,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     }
   }, [initialCreateDate]);
 
+  // Prevent background page scrolling while a calendar modal is open
+  const isAnyModalOpen = Boolean(showCreateModal || editingExcursion || deleteConfirmExcursion);
+  useEffect(() => {
+    if (!isAnyModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isAnyModalOpen]);
+
   const handleOpenEdit = (exc: Excursion) => {
     setEditingExcursion(exc);
     setEditOrganizerScope(isVereinigungExcursion(exc) ? 'vereinigung' : 'club');
@@ -1106,9 +1117,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
       {/* Create Event Modal */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-xl max-h-[92vh] flex flex-col overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200 overscroll-contain">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-xl max-h-[92dvh] flex flex-col overflow-hidden">
+            <div className="px-4 sm:px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50 shrink-0">
               <div className="flex items-center gap-2">
                 <CalendarIcon className="w-5 h-5 text-sky-600" />
                 <h3 className="text-base font-bold text-slate-900">
@@ -1125,7 +1136,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleCreateSubmit} className="p-6 overflow-y-auto space-y-4 text-xs">
+            <form onSubmit={handleCreateSubmit} className="p-4 sm:p-6 flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-4 text-xs pb-6">
               {isVereinigungRep && (
                 <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
                   <label className="block font-bold text-slate-800">
@@ -1310,9 +1321,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
       {/* Edit Excursion Modal */}
       {editingExcursion && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 max-h-[90vh] overflow-y-auto space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200 overscroll-contain">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 max-h-[92dvh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-100 bg-slate-50 shrink-0">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center">
                   <Edit2 className="w-4 h-4" />
@@ -1331,7 +1342,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveEdit} className="space-y-4 text-xs">
+            <form onSubmit={handleSaveEdit} className="p-4 sm:p-6 flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-4 text-xs pb-6">
               {(isVereinigungRep || isVereinigungExcursion(editingExcursion)) && (
                 <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
                   <label className="block font-bold text-slate-800">

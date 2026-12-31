@@ -25,6 +25,7 @@ import {
 import { ForumPost, UserProfile, Club, calculatePollResults, calculatePostRating } from '../utils/clubLogic';
 import { MemberClubLogos } from './ClubLogo';
 import { UserAvatar } from './UserAvatar';
+import { LinkifiedText } from './LinkifiedText';
 
 interface ForumViewProps {
   posts: ForumPost[];
@@ -377,7 +378,7 @@ export const ForumView: React.FC<ForumViewProps> = ({
                     {post.title}
                   </h3>
                   <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed">
-                    {post.content}
+                    <LinkifiedText text={post.content} />
                   </p>
                 </div>
 
@@ -599,8 +600,8 @@ export const ForumView: React.FC<ForumViewProps> = ({
                                   {new Date(comm.createdAt).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
                                 </span>
                               </div>
-                              <p className="text-xs text-slate-700 pl-6 leading-relaxed">
-                                {comm.content}
+                              <p className="text-xs text-slate-700 pl-6 leading-relaxed whitespace-pre-line">
+                                <LinkifiedText text={comm.content} />
                               </p>
                             </div>
                           );

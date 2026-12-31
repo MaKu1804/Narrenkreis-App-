@@ -660,7 +660,6 @@ export default function App() {
     }
 
     if (isPraesidium) {
-      testConnection();
       initializeFirestoreData();
     }
 
@@ -765,8 +764,9 @@ export default function App() {
     };
   }, [authenticatedMemberUid, isPraesidium, canManageVereinigung, currentUser.id, currentUser.email, currentUser.clubId]);
 
-  // Einmalige Bereinigung: Entfernt veraltete Beispieldaten sowie alte unsichere Auth-Speicherwerte aus localStorage
+  // Einmalige Bereinigung & Verbindungstest beim App-Start
   useEffect(() => {
+    void testConnection();
     try {
       localStorage.removeItem('narrenkreis_bruchsal_forumPosts');
       localStorage.removeItem('narrenkreis_bruchsal_excursions');
@@ -1895,7 +1895,7 @@ export default function App() {
       />
 
       {/* Main Container */}
-      <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <main className="relative flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
         {/* PWA Install Banner */}
         {!isPwaBannerDismissed && (
           <PWAInstallBanner onDismiss={handleDismissPwaBanner} />

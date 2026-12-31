@@ -188,6 +188,9 @@ export async function initializeFirestoreData() {
  * without writing anything to localStorage. Returns null if empty or unreachable.
  */
 export async function dbLoadClubsOnce(): Promise<Club[] | null> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return null;
+  }
   try {
     const snap = await getDocs(collection(db, 'clubs'));
     if (snap.empty) {

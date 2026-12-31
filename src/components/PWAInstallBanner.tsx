@@ -161,6 +161,12 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ onDismiss, c
                   <p className="text-[11px] text-emerald-800 bg-emerald-50 p-2.5 rounded-lg border border-emerald-200">
                     ✓ Die Narrenkreis-App ist nun wie jede Play Store App auf deinem Homescreen abgelegt und immer griffbereit!
                   </p>
+                  {typeof window !== 'undefined' &&
+                    /^ais-(dev|pre)-/.test(window.location.hostname) && (
+                      <p className="text-[11px] text-amber-900 bg-amber-50 p-2.5 rounded-lg border border-amber-200 leading-relaxed">
+                        <strong>Hinweis zum Vorschau-Link:</strong> Auf diesem geschützten Vorschau-Link zeigt Chrome manchmal „Diese App kann nicht installiert werden“. Nutze hier vorübergehend <strong>„Verknüpfung erstellen“</strong> oder öffne den <strong>veröffentlichten App-Link</strong> direkt in Chrome.
+                      </p>
+                    )}
                 </div>
               )}
             </div>

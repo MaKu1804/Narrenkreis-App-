@@ -30,6 +30,7 @@ import {
   calculatePollResults,
   calculatePostRating,
 } from '../../utils/clubLogic';
+import { LinkifiedText } from '../LinkifiedText';
 import {
   OzmForumPost,
   OzmForumCategory,
@@ -448,7 +449,7 @@ export const OzmForumTab: React.FC<OzmForumTabProps> = ({
                     {post.title}
                   </h3>
                   <p className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed">
-                    {post.content}
+                    <LinkifiedText text={post.content} />
                   </p>
                 </div>
 
@@ -732,7 +733,7 @@ export const OzmForumTab: React.FC<OzmForumTabProps> = ({
                                 </div>
                               </div>
                               <p className="text-xs text-slate-700 dark:text-slate-300 pl-6 leading-relaxed whitespace-pre-line">
-                                {comm.content}
+                                <LinkifiedText text={comm.content} />
                               </p>
                             </div>
                           );

@@ -6,6 +6,7 @@ import {
   doc,
   getDocFromServer,
   enableNetwork,
+  disableNetwork,
   terminate,
   clearIndexedDbPersistence,
   persistentLocalCache,
@@ -26,26 +27,26 @@ export function getSecondaryAdminAuth(): Auth {
 export const db = (() => {
   const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
   try {
-    // experimentalForceLongPolling prevents HTTP/2 WebChannel streaming drops
-    // behind mobile VPNs, buffering proxies, and embedded preview iframes.
+    // Use standard streaming with automatic buffering-proxy fallback instead of
+    // forcing legacy XHR long-polling (which drops initial WebChannel streams).
     return initializeFirestore(
       app,
       {
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
       },
       dbId
     );
   } catch (e1) {
-    console.warn('[Firebase] Fallback to memoryLocalCache with long polling:', e1);
+    console.warn('[Firebase] Fallback to memoryLocalCache with auto-detect long polling:', e1);
     try {
       return initializeFirestore(
         app,
         {
           localCache: memoryLocalCache(),
-          experimentalForceLongPolling: true,
+          experimentalAutoDetectLongPolling: true,
         },
         dbId
       );
@@ -60,6 +61,29 @@ export const db = (() => {
     }
   }
 })();
+
+let networkSyncInitialized = false;
+
+export function syncFirestoreNetworkWithBrowserStatus(): void {
+  if (networkSyncInitialized || typeof window === 'undefined') {
+    return;
+  }
+  networkSyncInitialized = true;
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    void disableNetwork(db).catch(() => {});
+  }
+
+  window.addEventListener('offline', () => {
+    void disableNetwork(db).catch(() => {});
+  });
+
+  window.addEventListener('online', () => {
+    void enableNetwork(db).catch(() => {});
+  });
+}
+
+syncFirestoreNetworkWithBrowserStatus();
 
 export async function clearFirestoreOfflineCache(): Promise<void> {
   try {
