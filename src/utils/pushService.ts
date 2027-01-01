@@ -67,6 +67,20 @@ export async function disablePush(): Promise<void> {
   await subscription.unsubscribe();
 }
 
+/** Schickt eine Testnachricht an dieses Gerät und beschreibt das Ergebnis. */
+export async function sendTestPush(): Promise<string> {
+  const subscription = await currentSubscription();
+  if (!subscription) return 'Dieses Gerät ist nicht angemeldet. Bitte Push einschalten.';
+  const res = await post('/test', { endpoint: subscription.endpoint });
+  const data = (await res.json().catch(() => ({}))) as { registered?: boolean; status?: number; error?: string };
+  if (!res.ok) return `Fehler beim Versanddienst (${res.status}${data.error ? `: ${data.error}` : ''}).`;
+  if (!data.registered) return 'Der Versanddienst kennt dieses Gerät nicht. Bitte Push aus- und wieder einschalten.';
+  if (data.status && data.status >= 200 && data.status < 300) {
+    return 'Abgeschickt und vom Push-Anbieter angenommen. Kommt in einer Minute nichts an, liegt es an den Einstellungen des Geräts.';
+  }
+  return `Der Push-Anbieter hat die Nachricht abgelehnt (${data.status}). Bitte Push aus- und wieder einschalten.`;
+}
+
 /** Ordnet ein bereits angemeldetes Gerät erneut dem angemeldeten Mitglied zu. */
 export async function syncPush(): Promise<void> {
   try {
