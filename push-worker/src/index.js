@@ -131,6 +131,27 @@ async function notify(env, user, input) {
   return reply(200, { sent, cursor: page.list_complete ? null : page.cursor });
 }
 
+// Testnachricht an genau das anfragende Gerät: zeigt, ob der Dienst es kennt und
+// ob der Push-Anbieter die Nachricht annimmt.
+async function testPush(env, user, input) {
+  if (!(await allowed(env, user.uid))) return reply(429, { error: 'Zu viele Nachrichten' });
+  const { metadata: device } = await env.PUSH.getWithMetadata(await deviceKey(String(input.endpoint || '')));
+  if (!device || device.uid !== user.uid) return reply(200, { registered: false });
+  const vapid = await vapidKeys(env);
+  const payload = JSON.stringify({ title: 'Testnachricht', body: 'Push funktioniert auf diesem Gerät.', tab: 'profile', tag: 'test' });
+  const res = await fetch(device.endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: await vapidHeader(vapid, device.endpoint, APP_ORIGIN),
+      'Content-Encoding': 'aes128gcm',
+      TTL: '300',
+      Urgency: 'high',
+    },
+    body: await encryptPayload(device.keys, payload),
+  });
+  return reply(200, { registered: true, status: res.status });
+}
+
 async function handle(request, env) {
   const { pathname } = new URL(request.url);
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
@@ -159,6 +180,7 @@ async function handle(request, env) {
     return reply(200, { ok: true });
   }
   if (pathname === '/notify') return notify(env, user, input);
+  if (pathname === '/test') return testPush(env, user, input);
   return reply(404, { error: 'Nicht gefunden' });
 }
 
