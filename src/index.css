@@ -47,3 +47,31 @@ html.dark :is(.border-slate-100, .border-slate-200, .border-slate-300, .border-s
 html.dark :is(.hover\:bg-white:hover, .hover\:bg-slate-50:hover, .hover\:bg-slate-100:hover, .hover\:bg-slate-200:hover, .hover\:bg-sky-50:hover, .hover\:bg-amber-50:hover, .hover\:bg-rose-50:hover, .hover\:bg-red-50:hover, .hover\:bg-emerald-50:hover):not([class*='dark:hover:bg-']) { background-color: #34497a; }
 html.dark :is(input, textarea, select)::placeholder { color: #a3b6d8; }
 html.dark button.bg-slate-900.text-white:not([class*='dark:bg-']) { background-color: #0284c7; }
+
+/* Bereiche mit eigener Dunkelfarbe: dieselben blauen Karten, damit sie sich vom Hintergrund abheben. */
+html.dark main :is([class^='dark:bg-slate-900'], [class*=' dark:bg-slate-900']):not([class*='dark:bg-red-'], [class*='dark:bg-sky-']) {
+  background-color: #22324f;
+}
+html.dark main :is([class^='dark:bg-slate-800'], [class*=' dark:bg-slate-800']):not([class*='dark:bg-red-'], [class*='dark:bg-sky-']) {
+  background-color: #2d4064;
+}
+html.dark main [class*='dark:bg-slate-700']:not([class*='dark:hover:bg-slate-700']) {
+  background-color: #48629a;
+}
+/* Vertiefte Felder innerhalb einer Karte */
+html.dark main :is([class*='dark:bg-slate-900'], .bg-white) :is([class^='dark:bg-slate-950'], [class*=' dark:bg-slate-950']) {
+  background-color: #1a2742;
+}
+html.dark main :is([class*='dark:border-slate-800'], [class*='dark:border-slate-700']) {
+  border-color: #3a5080;
+}
+/* Kalender: Gitterlinien und leere Tage */
+html.dark main [class*='grid-cols-7'][class*='gap-px'] {
+  background-color: #3a5080;
+}
+html.dark main [class*='grid-cols-7'] > [class*='dark:bg-slate-900/60'] {
+  background-color: #1b2843;
+}
+/* Graue Nebentexte auf den helleren Karten besser lesbar */
+html.dark main [class*='dark:text-slate-500'] { color: #93a7ca; }
+html.dark main [class*='dark:text-slate-400'] { color: #b4c4e0; }
