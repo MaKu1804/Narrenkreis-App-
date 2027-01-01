@@ -19,3 +19,59 @@ html.dark body {
   background-color: #0b0f19;
   color: #f1f5f9;
 }
+
+/* Dunkelmodus: Flächen ohne eigene dunkle Farbe werden blau statt weiß bzw. pastell.
+   Der Seitenhintergrund bleibt unverändert. */
+html.dark :is(.bg-white, .bg-white\/60, .bg-white\/70, .bg-white\/85, .bg-white\/90, .bg-white\/92, .bg-white\/95):not([class*='dark:bg-']) { background-color: #22324f; border-color: #3a5080; color: #e6edf8; }
+html.dark :is(.bg-slate-50, .bg-slate-50\/30, .bg-slate-50\/50, .bg-slate-50\/60, .bg-slate-50\/70, .bg-slate-50\/80, .bg-slate-50\/90, .bg-slate-100, .bg-slate-200, .bg-slate-200\/60, .bg-slate-200\/70, .bg-slate-200\/80):not([class*='dark:bg-']) { background-color: #2d4064; border-color: #48629a; color: #e6edf8; }
+html.dark :is(.bg-amber-50, .bg-amber-50\/40, .bg-amber-50\/50, .bg-amber-50\/60, .bg-amber-50\/70, .bg-amber-50\/80, .bg-amber-50\/90, .bg-amber-50\/95, .bg-amber-100, .bg-amber-100\/60, .bg-amber-100\/70, .bg-amber-100\/80, .bg-amber-100\/90, .bg-amber-200, .bg-amber-200\/60, .bg-amber-200\/80, .bg-amber-200\/90):not([class*='dark:bg-']) { background-color: #3a3016; border-color: #7a611c; color: #e6edf8; }
+html.dark :is(.bg-emerald-50, .bg-emerald-50\/40, .bg-emerald-50\/70, .bg-emerald-100, .bg-emerald-100\/60):not([class*='dark:bg-']) { background-color: #143d34; border-color: #22705a; color: #e6edf8; }
+html.dark :is(.bg-rose-50, .bg-rose-50\/70, .bg-rose-100):not([class*='dark:bg-']) { background-color: #42233a; border-color: #874064; color: #e6edf8; }
+html.dark :is(.bg-red-50, .bg-red-50\/40, .bg-red-50\/50, .bg-red-50\/60, .bg-red-50\/70, .bg-red-100, .bg-red-100\/60, .bg-red-100\/90, .bg-red-200):not([class*='dark:bg-']) { background-color: #43222c; border-color: #8a3a47; color: #e6edf8; }
+html.dark :is(.bg-sky-50, .bg-sky-50\/30, .bg-sky-50\/40, .bg-sky-50\/50, .bg-sky-50\/60, .bg-sky-50\/70, .bg-sky-50\/80, .bg-sky-100, .bg-sky-100\/70):not([class*='dark:bg-']) { background-color: #193b62; border-color: #2f6296; color: #e6edf8; }
+html.dark :is(.bg-blue-50, .bg-blue-100):not([class*='dark:bg-']) { background-color: #1d376a; border-color: #3559a3; color: #e6edf8; }
+html.dark :is(.bg-indigo-50):not([class*='dark:bg-']) { background-color: #2a316a; border-color: #4a55a6; color: #e6edf8; }
+html.dark :is(.bg-purple-50, .bg-purple-50\/40, .bg-purple-50\/80, .bg-purple-100, .bg-purple-100\/60, .bg-purple-100\/80):not([class*='dark:bg-']) { background-color: #33285e; border-color: #61489c; color: #e6edf8; }
+html.dark :is(.text-slate-700, .text-slate-800, .text-slate-900, .text-slate-950, .text-black):not([class*='dark:text-']):not([class*='bg-slate-300'], [class*='bg-slate-500'], [class*='bg-slate-700'], [class*='bg-amber-300'], [class*='bg-amber-400'], [class*='bg-amber-500'], [class*='bg-amber-600'], [class*='bg-amber-700'], [class*='bg-emerald-500'], [class*='bg-emerald-600'], [class*='bg-emerald-700'], [class*='bg-rose-600'], [class*='bg-rose-700'], [class*='bg-red-600'], [class*='bg-red-700'], [class*='bg-sky-400'], [class*='bg-sky-500'], [class*='bg-sky-600'], [class*='bg-sky-700']) { color: #e6edf8; }
+html.dark :is(.text-slate-400, .text-slate-500, .text-slate-600):not([class*='dark:text-']):not([class*='bg-slate-300'], [class*='bg-slate-500'], [class*='bg-slate-700'], [class*='bg-amber-300'], [class*='bg-amber-400'], [class*='bg-amber-500'], [class*='bg-amber-600'], [class*='bg-amber-700'], [class*='bg-emerald-500'], [class*='bg-emerald-600'], [class*='bg-emerald-700'], [class*='bg-rose-600'], [class*='bg-rose-700'], [class*='bg-red-600'], [class*='bg-red-700'], [class*='bg-sky-400'], [class*='bg-sky-500'], [class*='bg-sky-600'], [class*='bg-sky-700']) { color: #b4c4e0; }
+html.dark :is(.text-slate-300):not([class*='dark:text-']):not([class*='bg-slate-300'], [class*='bg-slate-500'], [class*='bg-slate-700'], [class*='bg-amber-300'], [class*='bg-amber-400'], [class*='bg-amber-500'], [class*='bg-amber-600'], [class*='bg-amber-700'], [class*='bg-emerald-500'], [class*='bg-emerald-600'], [class*='bg-emerald-700'], [class*='bg-rose-600'], [class*='bg-rose-700'], [class*='bg-red-600'], [class*='bg-red-700'], [class*='bg-sky-400'], [class*='bg-sky-500'], [class*='bg-sky-600'], [class*='bg-sky-700']) { color: #7890bd; }
+html.dark :is(.text-amber-600, .text-amber-700, .text-amber-800, .text-amber-900, .text-amber-950):not([class*='dark:text-']):not([class*='bg-slate-300'], [class*='bg-slate-500'], [class*='bg-slate-700'], [class*='bg-amber-300'], [class*='bg-amber-400'], [class*='bg-amber-500'], [class*='bg-amber-600'], [class*='bg-amber-700'], [class*='bg-emerald-500'], [class*='bg-emerald-600'], [class*='bg-emerald-700'], [class*='bg-rose-600'], [class*='bg-rose-700'], [class*='bg-red-600'], [class*='bg-red-700'], [class*='bg-sky-400'], [class*='bg-sky-500'], [class*='bg-sky-600'], [class*='bg-sky-700']) { color: #fcd779; }
+html.dark :is(.text-emerald-600, .text-emerald-700, .text-emerald-800, .text-emerald-900, .text-emerald-950):not([class*='dark:text-']):not([class*='bg-slate-300'], [class*='bg-slate-500'], [class*='bg-slate-700'], [class*='bg-amber-300'], [class*='bg-amber-400'], [class*='bg-amber-500'], [class*='bg-amber-600'], [class*='bg-amber-700'], [class*='bg-emerald-500'], [class*='bg-emerald-600'], [class*='bg-emerald-700'], [class*='bg-rose-600'], [class*='bg-rose-700'], [class*='bg-red-600'], [class*='bg-red-700'], [class*='bg-sky-400'], [class*='bg-sky-500'], [class*='bg-sky-600'], [class*='bg-sky-700']) { color: #86efc4; }
+html.dark :is(.text-rose-600, .text-rose-700, .text-rose-800, .text-rose-900, .text-rose-950):not([class*='dark:text-']):not([class*='bg-slate-300'], [class*='bg-slate-500'], [class*='bg-slate-700'], [class*='bg-amber-300'], [class*='bg-amber-400'], [class*='bg-amber-500'], [class*='bg-amber-600'], [class*='bg-amber-700'], [class*='bg-emerald-500'], [class*='bg-emerald-600'], [class*='bg-emerald-700'], [class*='bg-rose-600'], [class*='bg-rose-700'], [class*='bg-red-600'], [class*='bg-red-700'], [class*='bg-sky-400'], [class*='bg-sky-500'], [class*='bg-sky-600'], [class*='bg-sky-700']) { color: #fda4b8; }
+html.dark :is(.text-red-600, .text-red-700, .text-red-800, .text-red-900, .text-red-950):not([class*='dark:text-']):not([class*='bg-slate-300'], [class*='bg-slate-500'], [class*='bg-slate-700'], [class*='bg-amber-300'], [class*='bg-amber-400'], [class*='bg-amber-500'], [class*='bg-amber-600'], [class*='bg-amber-700'], [class*='bg-emerald-500'], [class*='bg-emerald-600'], [class*='bg-emerald-700'], [class*='bg-rose-600'], [class*='bg-rose-700'], [class*='bg-red-600'], [class*='bg-red-700'], [class*='bg-sky-400'], [class*='bg-sky-500'], [class*='bg-sky-600'], [class*='bg-sky-700']) { color: #fca5a5; }
+html.dark :is(.text-sky-600, .text-sky-700, .text-sky-800, .text-sky-900, .text-sky-950):not([class*='dark:text-']):not([class*='bg-slate-300'], [class*='bg-slate-500'], [class*='bg-slate-700'], [class*='bg-amber-300'], [class*='bg-amber-400'], [class*='bg-amber-500'], [class*='bg-amber-600'], [class*='bg-amber-700'], [class*='bg-emerald-500'], [class*='bg-emerald-600'], [class*='bg-emerald-700'], [class*='bg-rose-600'], [class*='bg-rose-700'], [class*='bg-red-600'], [class*='bg-red-700'], [class*='bg-sky-400'], [class*='bg-sky-500'], [class*='bg-sky-600'], [class*='bg-sky-700']) { color: #93d3fc; }
+html.dark :is(.text-blue-600, .text-blue-700, .text-blue-800):not([class*='dark:text-']):not([class*='bg-slate-300'], [class*='bg-slate-500'], [class*='bg-slate-700'], [class*='bg-amber-300'], [class*='bg-amber-400'], [class*='bg-amber-500'], [class*='bg-amber-600'], [class*='bg-amber-700'], [class*='bg-emerald-500'], [class*='bg-emerald-600'], [class*='bg-emerald-700'], [class*='bg-rose-600'], [class*='bg-rose-700'], [class*='bg-red-600'], [class*='bg-red-700'], [class*='bg-sky-400'], [class*='bg-sky-500'], [class*='bg-sky-600'], [class*='bg-sky-700']) { color: #a5c8fe; }
+html.dark :is(.text-indigo-600, .text-indigo-900):not([class*='dark:text-']):not([class*='bg-slate-300'], [class*='bg-slate-500'], [class*='bg-slate-700'], [class*='bg-amber-300'], [class*='bg-amber-400'], [class*='bg-amber-500'], [class*='bg-amber-600'], [class*='bg-amber-700'], [class*='bg-emerald-500'], [class*='bg-emerald-600'], [class*='bg-emerald-700'], [class*='bg-rose-600'], [class*='bg-rose-700'], [class*='bg-red-600'], [class*='bg-red-700'], [class*='bg-sky-400'], [class*='bg-sky-500'], [class*='bg-sky-600'], [class*='bg-sky-700']) { color: #b9c2fd; }
+html.dark :is(.text-purple-600, .text-purple-700, .text-purple-800, .text-purple-900, .text-purple-950):not([class*='dark:text-']):not([class*='bg-slate-300'], [class*='bg-slate-500'], [class*='bg-slate-700'], [class*='bg-amber-300'], [class*='bg-amber-400'], [class*='bg-amber-500'], [class*='bg-amber-600'], [class*='bg-amber-700'], [class*='bg-emerald-500'], [class*='bg-emerald-600'], [class*='bg-emerald-700'], [class*='bg-rose-600'], [class*='bg-rose-700'], [class*='bg-red-600'], [class*='bg-red-700'], [class*='bg-sky-400'], [class*='bg-sky-500'], [class*='bg-sky-600'], [class*='bg-sky-700']) { color: #d3b8fd; }
+html.dark :is(.border-slate-100, .border-slate-200, .border-slate-300, .border-slate-200\/80, .divide-slate-100):not([class*='dark:border-']) { border-color: #3a5080; }
+html.dark :is(.hover\:bg-white:hover, .hover\:bg-slate-50:hover, .hover\:bg-slate-100:hover, .hover\:bg-slate-200:hover, .hover\:bg-sky-50:hover, .hover\:bg-amber-50:hover, .hover\:bg-rose-50:hover, .hover\:bg-red-50:hover, .hover\:bg-emerald-50:hover):not([class*='dark:hover:bg-']) { background-color: #34497a; }
+html.dark :is(input, textarea, select)::placeholder { color: #a3b6d8; }
+html.dark button.bg-slate-900.text-white:not([class*='dark:bg-']) { background-color: #0284c7; }
+
+/* Bereiche mit eigener Dunkelfarbe: dieselben blauen Karten, damit sie sich vom Hintergrund abheben. */
+html.dark main :is([class^='dark:bg-slate-900'], [class*=' dark:bg-slate-900']):not([class*='dark:bg-red-'], [class*='dark:bg-sky-']) {
+  background-color: #22324f;
+}
+html.dark main :is([class^='dark:bg-slate-800'], [class*=' dark:bg-slate-800']):not([class*='dark:bg-red-'], [class*='dark:bg-sky-']) {
+  background-color: #2d4064;
+}
+html.dark main [class*='dark:bg-slate-700']:not([class*='dark:hover:bg-slate-700']) {
+  background-color: #48629a;
+}
+/* Vertiefte Felder innerhalb einer Karte */
+html.dark main :is([class*='dark:bg-slate-900'], .bg-white) :is([class^='dark:bg-slate-950'], [class*=' dark:bg-slate-950']) {
+  background-color: #1a2742;
+}
+html.dark main :is([class*='dark:border-slate-800'], [class*='dark:border-slate-700']) {
+  border-color: #3a5080;
+}
+/* Kalender: Gitterlinien und leere Tage */
+html.dark main [class*='grid-cols-7'][class*='gap-px'] {
+  background-color: #3a5080;
+}
+html.dark main [class*='grid-cols-7'] > [class*='dark:bg-slate-900/60'] {
+  background-color: #1b2843;
+}
+/* Graue Nebentexte auf den helleren Karten besser lesbar */
+html.dark main [class*='dark:text-slate-500'] { color: #93a7ca; }
+html.dark main [class*='dark:text-slate-400'] { color: #b4c4e0; }
